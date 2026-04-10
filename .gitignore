@@ -1,0 +1,66 @@
+# ── Virtual environments ───────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+
+# ── Environment / secrets ──────────────────────────────────────────────────────
+.env
+.env.local
+.env.production
+.env.staging
+*.env
+secrets.yaml
+credentials.yaml
+
+# Keep the committed template (never contains real secrets)
+!.env.example
+
+# ── Python artefacts ───────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+*.egg
+dist/
+build/
+*.whl
+*.so
+*.pdb
+
+# ── Test / coverage artefacts ──────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ── Outputs (generated; never committed) ───────────────────────────────────────
+outputs/
+!outputs/.gitkeep
+
+# ── Data snapshots (large; use separate storage or DVC) ────────────────────────
+data/raw/
+data/interim/
+*.parquet
+*.feather
+*.h5
+*.hdf5
+
+# ── Notebook checkpoints ───────────────────────────────────────────────────────
+notebooks/.ipynb_checkpoints/
+
+# ── Claude Code local state ────────────────────────────────────────────────────
+.claude/
+
+# ── IDE / editor files ─────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+.DS_Store
+Thumbs.db
+
+# ── Linter / type-checker caches ──────────────────────────────────────────────
+.ruff_cache/
+.mypy_cache/

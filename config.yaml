@@ -1,0 +1,163 @@
+# config.yaml — Polymarket News-Variance ARDL Pipeline
+# ─────────────────────────────────────────────────────────────────────────────
+# Single source of truth for all runtime parameters.
+# Secrets (API keys) must live in .env — never here.
+# Edit placeholder values before running any pipeline stage.
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ⚠ DEV MODE ACTIVE ⚠
+# Resolutions are coarsened for initial integration and real-data testing.
+# Stock provider is yfinance (free, no key). Polymarket uses 1h/1w intervals.
+#
+# REVERT BEFORE PRODUCTION:
+#   stock.provider         : "yfinance" → "ibkr"
+#   stock.bar_resolution_s : 60 → 1
+#   timeline.dt_stock_s    : 60 → 1
+#   timeline.dt_model_s    : 3600 → 60
+#   timeline.window_duration_s : 604800 → 86400
+# See DECISIONS.md entry D-013.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Polymarket CLOB API ───────────────────────────────────────────────────────
+polymarket:
+  # Source: CLOB API at clob.polymarket.com (resolved: OD-001)
+  base_url: "https://clob.polymarket.com"
+
+  # Supplementary Gamma API for market metadata and historical snapshots.
+  gamma_url: "https://gamma-api.polymarket.com"
+
+  # Condition ID for the active event (NFLX Q1 2026 earnings, ends 2026-04-16T21:00Z).
+  market_condition_id: "0xd7457afe5329090292c32bc5bde74b9b005426aadc09fc530da5b696b2655bba"
+
+  # ── Binary market token IDs ──────────────────────────────────────────────
+  # This is a binary (Yes/No) market — two outcome tokens only.
+  # YES: NFLX GAAP EPS > $0.76 for Q1 2026
+  # NO:  NFLX GAAP EPS ≤ $0.76 for Q1 2026
+  token_id_yes: "15445285597155431597628498727327846987703564880945948286747484451534376798739"
+  token_id_no:  "12272036121582194715341913439454337056762194669714238181088520347664086235722"
+
+  # EPS threshold that defines the Yes/No split (from market title).
+  eps_threshold: 0.76
+
+  # NOTE — Binary market treatment for NewsVar (see DECISIONS.md D-007):
+  # Because this is a binary market, the standard multi-bin NewsVar formula
+  # is applied with two semi-infinite bins:
+  #   No  bin : [eps_floor, eps_threshold)   — capped at eps_threshold
+  #   Yes bin : [eps_threshold, eps_cap)     — capped via smart_cap formula
+  # eps_floor and eps_cap are derived from analyst forecasts (OD-009).
+
+  # Maximum number of retries on transient HTTP errors.
+  max_retries: 3
+
+  # Seconds to wait between retry attempts (exponential backoff applied on top).
+  retry_backoff_s: 2.0
+
+  # Timeout for a single HTTP request in seconds.
+  request_timeout_s: 10.0
+
+  # No API key required for read-only access to CLOB and Gamma APIs.
+  # Authentication is only needed for order placement (not used in this project).
+  requires_auth: false
+
+# ── Event-to-ticker mapping (fixed list — resolved: OD-003) ──────────────────
+event_ticker_map:
+  - market_condition_id: "0xd7457afe5329090292c32bc5bde74b9b005426aadc09fc530da5b696b2655bba"
+    ticker: "NFLX"
+    description: "Netflix Inc Q1 2026 GAAP EPS vs $0.76 threshold"
+    # Market closes 2026-04-16T21:00:00Z (5:00 PM ET, Netflix's typical
+    # post-market earnings release time).
+    announcement_time: "2026-04-16T21:00:00Z"
+    market_type: "binary"       # "binary" | "scalar" — determines NewsVar bin logic
+    eps_threshold: 0.76         # EPS split point (Yes: above, No: at or below)
+
+# ── Stock data (resolved: OD-002 — IBKR for production; yfinance for dev) ────
+stock:
+  # ⚠ DEV MODE: "yfinance" (free, no key, 1-min bars).
+  # PRODUCTION: "ibkr" (via ib_insync, 1-sec bars from TWS / IB Gateway).
+  provider: "yfinance"
+
+  # Active ticker — must match event_ticker_map for the current run.
+  ticker: "NFLX"
+
+  # ⚠ DEV MODE: bars fetched at 60-second (1-minute) resolution.
+  # PRODUCTION: 1 (1-second bars from IBKR).
+  bar_resolution_s: 60
+
+  # IBKR connection parameters — retained for the production flip.
+  ibkr:
+    host: "127.0.0.1"
+    port: 7497        # 7497 = paper trading, 7496 = live trading
+    client_id: 1      # Increment if running multiple simultaneous connections
+
+# ── Timeline configuration ────────────────────────────────────────────────────
+timeline:
+  # "Time 0": 24 hours before announcement_time (resolved: OD-004).
+  # PRODUCTION window: [announcement_time − 86400s, announcement_time].
+  time_0_anchor: "24h_before_announcement"
+
+  # ⚠ DEV MODE: 7-day window (604800 s = 168 one-hour intervals).
+  # PRODUCTION: 86400 s (24 h = 1440 one-minute intervals).
+  window_duration_s: 604800
+
+  # ── Two-tier resolution ───────────────────────────────────────────────────
+  # dt_stock_s : stock bar resolution.
+  # dt_model_s : ARDL model + feature series resolution.
+  # Each model interval aggregates (dt_model_s / dt_stock_s) stock bars.
+  #
+  # ⚠ DEV MODE:  dt_stock_s=60  (1 min), dt_model_s=3600 (1 h) → 60 bars/interval
+  # PRODUCTION:  dt_stock_s=1   (1 s),   dt_model_s=60   (1 min) → 60 bars/interval
+  dt_stock_s: 60
+  dt_model_s: 3600
+
+# ── Feature engineering ───────────────────────────────────────────────────────
+features:
+  news_var:
+    # Variance method per market type (resolved: D-010 supersedes D-007).
+    # "bernoulli"    : NewsVar_t = p·(1-p) — for binary Yes/No markets.
+    # "bin_corrected": Σ p_i [(x_i-μ)² + (b-a)²/12] — for scalar/multi-bin markets.
+    variance_method: "bernoulli"
+
+    # ── The fields below apply only when variance_method="bin_corrected". ──
+    # Retained for future scalar markets; ignored for the current UNTY binary.
+    open_bin_policy: "smart_cap"
+    open_bin_cap_multiplier: 1.5
+    open_bin_floor_multiplier: 0.5
+    forecast_source: null
+
+  entropy:
+    # Log base for H_t = -Σ p_i * log(p_i) (resolved: natural log / nats).
+    log_base: "natural"   # "natural" | "2" | "10"
+
+    # Probability floor to avoid log(0). null = drop zero-prob outcomes silently.
+    p_floor: 1.0e-10
+
+# ── ARDL model ────────────────────────────────────────────────────────────────
+model:
+  # Maximum lag orders — confirm before Phase 3 (OD-007).
+  max_lags:
+    realized_var: 10    # p: lags of RealizedVar
+    news_var: 5         # q: lags of NewsVar
+    entropy: 5          # r: lags of Entropy
+
+  # Information criterion for lag selection. "aic" | "bic" | "both".
+  lag_selection_criterion: "aic"
+
+  # Significance level for t-test pruning of individual lag coefficients.
+  t_test_alpha: 0.05
+
+  # Random seed for any stochastic steps (e.g. bootstrap).
+  random_seed: 42
+
+# ── Output ────────────────────────────────────────────────────────────────────
+output:
+  root_dir: "outputs"
+
+  # Output format — resolve before Phase 4 (OD-008). "tables_only" | "latex" | "both"
+  format: "tables_only"
+
+  save_plots: true
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+logging:
+  level: "INFO"
+  log_file: null
