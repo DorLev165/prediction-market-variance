@@ -165,8 +165,8 @@ def test_compute_log_returns_requires_columns():
 
 
 @pytest.mark.network
-def test_live_fetch_unty_yfinance():
-    """Real fetch of UNTY 1-minute bars over the last 2 hours via yfinance.
+def test_live_fetch_active_ticker_yfinance():
+    """Real fetch of the configured ticker's 1-minute bars over the last 2 h.
 
     This is a soft assertion: outside of US market hours yfinance may return
     an empty frame, in which case we skip rather than fail.
@@ -185,7 +185,7 @@ def test_live_fetch_unty_yfinance():
         df = fetch_stock_bars(cfg, start, end)
     except ValueError as exc:
         if "No bars returned" in str(exc):
-            pytest.skip(f"No UNTY bars from yfinance for last 2h: {exc}")
+            pytest.skip(f"No bars from yfinance for last 2h: {exc}")
         raise
 
     assert not df.empty

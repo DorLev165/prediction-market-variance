@@ -132,7 +132,10 @@ def compute_log_returns(bars: pd.DataFrame) -> pd.Series:
 
     close = bars["close"].to_numpy(dtype=float)
     log_ret = np.log(close[1:] / close[:-1])
-    index = pd.Index(bars["timestamp"].iloc[1:].values, name="timestamp")
+    # Preserve tz: pd.DatetimeIndex(series) keeps the series' tz; .values would drop it.
+    ts_index = pd.DatetimeIndex(bars["timestamp"])
+    index = ts_index[1:]
+    index.name = "timestamp"
     return pd.Series(log_ret, index=index, name="log_return")
 
 

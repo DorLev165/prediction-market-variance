@@ -181,7 +181,7 @@ def test_fetch_market_metadata_happy_path(
         meta = fetch_market_metadata(minimal_config)
 
     assert meta["conditionId"] == "0xabc123"
-    assert meta["question"] == "Will UNTY beat $1.37 EPS?"
+    assert meta["question"] == "Will NFLX beat $0.76 EPS?"
     assert meta["clobTokenIds"] == [
         "111111111111111111111111111111",
         "222222222222222222222222222222",
@@ -202,8 +202,8 @@ def test_fetch_market_metadata_rejects_empty_list(minimal_config):
 
 
 @pytest.mark.network
-def test_live_fetch_unty_1w():
-    """Real call to Polymarket CLOB for the UNTY binary market.
+def test_live_fetch_active_market_1w():
+    """Real call to Polymarket CLOB for the currently configured binary market.
 
     Verifies the end-to-end pipeline against the live API:
     - shape is correct,

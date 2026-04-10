@@ -8,7 +8,8 @@ public CLOB API (``clob.polymarket.com``) and the supplementary Gamma API
 (``gamma-api.polymarket.com``). No authentication is required for read-only
 access (see DECISIONS.md D-008).
 
-The active event is a binary Yes/No market (UNTY Q1 2026 GAAP EPS > $1.37).
+The active event is a binary Yes/No market configured in ``config.yaml``
+(currently NFLX Q1 2026 GAAP EPS > $0.76, ending 2026-04-16T21:00Z).
 Two outcome tokens are polled independently via ``GET /prices-history``;
 the two series are outer-joined on timestamp and resampled to a uniform grid.
 

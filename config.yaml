@@ -118,7 +118,7 @@ features:
     variance_method: "bernoulli"
 
     # ── The fields below apply only when variance_method="bin_corrected". ──
-    # Retained for future scalar markets; ignored for the current UNTY binary.
+    # Retained for future scalar markets; ignored for the current NFLX binary.
     open_bin_policy: "smart_cap"
     open_bin_cap_multiplier: 1.5
     open_bin_floor_multiplier: 0.5

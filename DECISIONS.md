@@ -6,6 +6,121 @@ the rationale, and alternatives considered.
 
 ---
 
+## Phase 2 Decisions
+
+### D-019 — ExpectedValue as a fourth ARDL regressor group
+- **Date:** 2026-04-10
+- **Decision:** The ARDL model gains a fourth regressor group `EV_t, EV_{t-1},
+  …, EV_{t-s}` alongside the existing RealizedVar, NewsVar, and Entropy
+  groups. `EV_k` is computed per model interval from the same resampled
+  Polymarket probability frame as NewsVar and Entropy, and dispatches on the
+  **same** config key `cfg.features.news_var.variance_method`:
+  - `bernoulli`: `EV_k = p_yes_k` (the binary Yes=1 / No=0 coding trivially
+    collapses to the Yes probability; no floor).
+  - `bin_corrected`: `EV_k = Σ p_i · x_i` with bin midpoints
+    `x_i = (a_i + b_i)/2` — **exactly** the `μ` used internally by the
+    bin-corrected NewsVar formula. A cross-invariant test in
+    `tests/features/test_expected_value.py` pins this identity.
+  The feature lives in `src/features/expected_value.py` and shares its
+  dispatch key with NewsVar by design so the two features can never silently
+  disagree on market type.
+- **Rationale:** Expected value is a first-moment signal about where the
+  market believes the outcome will land, which is orthogonal to the
+  second-moment (variance) and concentration (entropy) signals already in
+  the model. Adding it gives the ARDL a complete (EV, Var, H) triple of
+  belief summaries per period.
+- **Alternatives considered:** Use a separate config key
+  `features.expected_value.method` — rejected as it allows the two features
+  to drift apart; the shared key enforces consistency by construction.
+
+### D-018 — No epsilon floor in Bernoulli NewsVar; entropy keeps a `p_floor`
+- **Date:** 2026-04-10
+- **Decision:** The Bernoulli NewsVar branch computes `p·(1−p)` with no
+  lower-clip on `p`: exact `p=0` and `p=1` are valid certainty states and
+  must yield exactly `0.0` variance. The entropy feature, by contrast,
+  still applies `features.entropy.p_floor` (default `1e-10`) to avoid
+  `log(0) = -inf`. Entropy and NewsVar treat extreme probabilities
+  differently on purpose.
+- **Rationale:** `p·(1−p)` is analytically well-defined at the boundary
+  (equals 0) and clipping away from 0/1 would *add* a non-zero bias at
+  certainty, which is wrong. `log(p)` *is* undefined at 0, so the floor is
+  load-bearing there.
+- **Alternatives considered:** Shared floor across both features — rejected
+  because it introduces a spurious variance floor at certainty.
+
+### D-017 — RealizedVar gap policy: forward-fill empty intervals with a WARNING
+- **Date:** 2026-04-10
+- **Decision:** `compute_realised_variance` forward-fills any model interval
+  that contains zero stock returns from the previous non-NaN interval, and
+  logs a `WARNING` naming the number of filled intervals. Leading intervals
+  before the first observed return remain `NaN` (nothing to fill from) and
+  are flagged by the downstream `validate_realized_var_series` validator as
+  legal. The gap policy is controlled by a `gap_policy` keyword argument,
+  but Phase 2 only implements `"ffill"`; `"nan"` and `"drop"` raise
+  `NotImplementedError`.
+- **Rationale:** Overnight, weekend, and pre-market intervals are empty by
+  construction in dev mode (7-day window × 1-hour resolution × yfinance
+  regular-hours 1-minute bars). Dropping them would break the
+  fixed-length-index contract that `validate_aligned_features` enforces
+  across RV/NewsVar/Entropy/EV. Forward-fill is the least-surprising
+  stationary-in-the-gap treatment. Warning-on-fill keeps the policy visible.
+- **Alternatives considered:** `NaN` (breaks downstream alignment),
+  `drop` (breaks fixed-length-index contract), `0.0` (implies zero realised
+  variance, which is a factual claim we can't make).
+
+### D-016 — RealizedVar is the sum of squared log returns (not deviations)
+- **Date:** 2026-04-10
+- **Decision:** `RealizedVar_k = Σ r_j²` over every log return `r_j` whose
+  timestamp falls inside `(model_edges[k], model_edges[k+1]]`. No
+  subtraction of an interval mean — this is the standard high-frequency
+  econometrics definition (Andersen-Bollerslev, etc.), not the textbook
+  sample variance.
+- **Rationale:** At sub-hour resolution the mean of log returns is
+  vanishingly small relative to the volatility and demeaning introduces
+  small-sample bias. The literature computes realised variance as the
+  uncentred sum of squares.
+- **Alternatives considered:** Demeaned sum of squares — rejected as
+  non-standard and slightly biased in small intervals.
+
+### D-015 — Polymarket resample policy: last-observation per interval + inter-bin ffill
+- **Date:** 2026-04-10
+- **Decision:** `TimeGrid.resample_last` takes the **last** Polymarket tick
+  inside each `(left, right]` model interval, then forward-fills any empty
+  model interval from the **previous model bin's resampled value** (not
+  from the previous raw tick). Leading intervals before the first observed
+  tick remain `NaN`. A tick whose timestamp equals `model_edges[k+1]`
+  exactly belongs to interval `k` (right-closed).
+- **Rationale:** "Last tick wins" is the standard prediction-market
+  convention: the most recent posted probability is the market's current
+  belief. Inter-bin ffill is necessary because Polymarket's tick stream is
+  irregular (~60-second median spacing but with gaps of minutes or
+  longer). Forward-filling from the previous *bin* rather than the previous
+  *raw tick* guarantees every feature series is indexed on `grid.right_edges`
+  without introducing phantom intra-bin ticks.
+- **Alternatives considered:** Mean/median within interval — loses the
+  "most recent belief" semantics; VWAP — not defined for probabilities.
+
+### D-014 — Default anchor mode in dev: `sliding_now` (production uses `announcement`)
+- **Date:** 2026-04-10
+- **Decision:** `TimeGrid.from_config` supports two anchor modes:
+  - `"sliding_now"` (dev default): `end = floor(now, dt_model_s)`,
+    `start = end − window_duration_s`. Used when running against yfinance
+    + Polymarket at any time of day regardless of the NFLX announcement.
+  - `"announcement"` (production): `end = event.announcement_time`,
+    `start = end − window_duration_s`. Used when analysing the actual
+    event window.
+  The raw constructor does not take an anchor-mode string; callers pass
+  `anchor=...` explicitly to `from_config`. Tests use `sliding_now` with an
+  explicit `now=pd.Timestamp(...)` override for determinism.
+- **Rationale:** Dev mode needs to be runnable on any calendar day without
+  waiting for an earnings announcement. Production mode needs to exactly
+  straddle the announcement for the ARDL fit. Both share the same
+  underlying `TimeGrid` class so downstream code is identical.
+- **Alternatives considered:** Only `announcement` + fabricated wall-clock
+  now — rejected as it couples dev runs to the event calendar.
+
+---
+
 ## Phase 1 Decisions
 
 ### D-013 — Dev-mode resolution: 1-min stock / 1-h model / 7-day window
@@ -105,20 +220,15 @@ the rationale, and alternatives considered.
 - **Date:** 2026-04-09
 - **Status:** **SUPERSEDED by D-010 on 2026-04-10.** The semi-infinite-bin
   construction described below is no longer used for binary markets; Bernoulli
-  variance `p(1-p)` is used instead. This entry is retained for traceability.
-- **Decision (superseded):** The UNTY market is a binary Yes/No bet on EPS > $1.37. For NewsVar
-  the two outcomes are mapped to two semi-infinite bins:
-  - **No bin:** `[eps_floor, eps_threshold)` — EPS at or below $1.37
-  - **Yes bin:** `[eps_threshold, eps_cap)` — EPS above $1.37
-  Both bounds (floor and cap) are derived from analyst EPS forecasts (OD-009);
-  the smart-cap formula applies: `cap = (threshold + max(P95_forecast, threshold)) / 2`.
-  Fallback multipliers (×0.5 floor, ×1.5 cap) are used when no forecast is available.
-- **Rationale (superseded):** Preserves the economic scale of the EPS outcome; Bernoulli variance
-  (p·(1−p)) discards this scale and is inappropriate for a dollar-denominated variable.
-- **Alternatives considered:** Bernoulli variance (p·(1−p)) — initially rejected as scale-free,
-  later adopted in D-010 after recognising that for a *binary* random variable Bernoulli
-  variance *is* the correct measure of dispersion (the EPS scale lives on the realised side,
-  not the prediction side).
+  variance `p(1-p)` is used instead. This entry is retained for traceability
+  only. The market named in the original entry is no longer the project's
+  active event — see `config.yaml` for the current market.
+- **Decision (superseded):** For a binary Yes/No earnings market with EPS
+  threshold `T`, map the two outcomes to two semi-infinite bins:
+  `[floor, T)` (No) and `[T, cap)` (Yes), with `floor`/`cap` derived from
+  analyst EPS forecasts via a smart-cap formula. Rejected because binary
+  outcomes are events on a σ-algebra, not intervals on a number line — see
+  D-010 for the current treatment.
 
 ### D-008 — No Polymarket API key required for read-only access
 - **Date:** 2026-04-09

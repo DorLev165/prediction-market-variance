@@ -12,6 +12,11 @@ Build a Python application that:
    - This accounts for both between-bin and within-bin variance (discretisation bias correction).
 3. **Computes entropy** from Polymarket outcome probabilities:
    - `H_t = - Σ p_i^(t) * log( p_i^(t) )`  (natural log; handle p=0 gracefully)
+3a. **Computes expected value of outcome** from Polymarket outcome probabilities:
+   - `EV_t = Σ p_i^(t) * x_i`  where `x_i = (a_i + b_i) / 2` are the bin midpoints.
+   - For **binary** Yes/No markets this collapses to `EV_t = p_yes^(t)` (Yes=1, No=0).
+   - For **scalar / multi-bin** markets it uses the same midpoints `x_i` as NewsVar —
+     i.e. `EV_t` is exactly the `μ` quantity computed inside the NewsVar formula.
 4. **Computes realised variance** of the relevant stock's returns using a **two-tier resolution** architecture:
    - **Stock data fetched at `dt_stock = 1 s`** from IBKR (1-second OHLCV bars).
    - **Model indexed at `dt_model = 60 s`** (1-minute intervals). Each interval contains exactly 60 non-overlapping 1-second return observations.
@@ -23,7 +28,8 @@ Build a Python application that:
      - `RealizedVar_0, RealizedVar_1, …, RealizedVar_{t-1}` (lagged realised variances; "time 0" chosen as a sensible lookback anchor — document and justify the choice).
      - `NewsVar_t, NewsVar_{t-1}, …, NewsVar_{t-q}` (current and lagged Polymarket-derived news variance).
      - `H_t, H_{t-1}, …, H_{t-r}` (current and lagged Polymarket-derived entropy).
-   - Lag orders (p for RealizedVar, q for NewsVar, r for Entropy) selected via information criteria (AIC / BIC) and/or t-test significance.
+     - `EV_t, EV_{t-1}, …, EV_{t-s}` (current and lagged Polymarket-derived expected value of outcome).
+   - Lag orders (p for RealizedVar, q for NewsVar, r for Entropy, s for ExpectedValue) selected via information criteria (AIC / BIC) and/or t-test significance.
 
 ---
 
@@ -52,9 +58,10 @@ my-project/
 │   │   ├── polymarket.py  # Polymarket API client & data normalisation
 │   │   └── stock.py       # Stock price / returns ingestion (1-sec bars)
 │   ├── features/
-│   │   ├── news_var.py    # NewsVar_t computation (bin-corrected variance)
-│   │   ├── entropy.py     # H_t computation
-│   │   └── realised_var.py# RealizedVar_k with non-overlapping windows
+│   │   ├── news_var.py        # NewsVar_t computation (bin-corrected variance)
+│   │   ├── entropy.py         # H_t computation
+│   │   ├── expected_value.py  # EV_t computation (Σ p_i x_i; p_yes for binary)
+│   │   └── realised_var.py    # RealizedVar_k with non-overlapping windows
 │   ├── model/
 │   │   ├── ardl.py        # ARDL specification, estimation, diagnostics
 │   │   └── lag_select.py  # AIC/BIC lag-order selection
@@ -114,9 +121,10 @@ my-project/
 
 ### Phase 2 — Feature engineering
 - [ ] Implement `src/utils/time_grid.py` — define the shared non-overlapping interval grid.
-- [ ] Implement `src/features/realised_var.py` — realised variance per interval (dt = 1 s).
-- [ ] Implement `src/features/news_var.py` — bin-corrected news variance from Polymarket.
+- [ ] Implement `src/features/realised_var.py` — realised variance per interval (dt = 1 s in prod; 60 s in dev).
+- [ ] Implement `src/features/news_var.py` — bin-corrected news variance (or Bernoulli for binary markets).
 - [ ] Implement `src/features/entropy.py` — Shannon entropy from Polymarket probabilities.
+- [ ] Implement `src/features/expected_value.py` — EV_t = Σ p_i x_i (or p_yes for binary markets).
 - [ ] Implement `src/utils/validation.py` — input/output checks.
 - [ ] Write unit tests; verify non-overlapping property with edge-case tests.
 - **⛔ STOP — review feature outputs, sanity-check against toy examples.**
