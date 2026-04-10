@@ -6,6 +6,138 @@ the rationale, and alternatives considered.
 
 ---
 
+## Phase 3 Decisions
+
+### D-025 — Walk-forward backtesting is a confirmed future requirement; Phase 3 API must accommodate it
+- **Date:** 2026-04-10
+- **Decision:** Phase 3 ships **in-sample only** ARDL estimation (one fit on
+  the full window). Walk-forward / rolling-origin backtesting is **not** a
+  Phase 3 deliverable but is a **confirmed future requirement** for a
+  subsequent phase (likely Phase 4 or 5). To keep that future work from
+  requiring a refactor, the Phase 3 API is designed to be walk-forward
+  ready:
+  1. `fit_ardl(y, X, ...)` is a **pure function** — no hidden state, no
+     module-level caches; calling it twice on different row slices produces
+     two independent `ARDLFitResult` objects.
+  2. `build_design_matrix(features, p, q, r, s)` accepts any aligned feature
+     frame and returns `(y, X)`; a backtester can call it on arbitrary
+     `[train_start:train_end]` slices without touching the current-window
+     logic.
+  3. `LagSelectionResult` carries the full candidate table and the chosen
+     `(p*, q*, r*, s*)` so a backtester can either (a) re-select lags on
+     every training window or (b) freeze them once and only re-fit.
+  4. No leakage-prone transformations (e.g. full-sample standardisation)
+     are applied inside `fit_ardl`; any scaling must be fit on train and
+     applied to test by the future backtester.
+  - **Rationale:** Walk-forward will eventually be the primary way the
+    model's out-of-sample volatility-forecast value is measured. Designing
+    the API to support it from the start avoids a re-write later.
+  - **Alternatives considered:** Ship walk-forward in Phase 3 — rejected
+    as it triples the scope and blocks the user's in-sample sanity-check
+    of the fitted coefficients.
+
+### D-024 — ARDL estimator: manual OLS on a built design matrix (not statsmodels' ARDL class)
+- **Date:** 2026-04-10
+- **Decision:** `src/model/ardl.py` builds the design matrix `X` explicitly
+  (one column per included lag per regressor group, plus a constant) and
+  fits it with `statsmodels.OLS`. The project does **not** use
+  `statsmodels.tsa.ardl.ARDL`.
+- **Rationale:** (1) `statsmodels.tsa.ardl.ARDL` enforces a single shared
+  max lag across all distributed-lag regressors, but this project needs
+  **independent lag orders** `(p, q, r, s)` per regressor group. (2) Manual
+  construction makes the column layout explicit in the fit result, which
+  makes t-test pruning, diagnostics, and the future walk-forward slicer
+  trivial to implement. (3) OLS on a stationary design is the same
+  estimator the ARDL class uses internally; the wrapper adds no value here.
+- **Alternatives considered:** `statsmodels.tsa.ardl.ARDL` — rejected for
+  the shared-max-lag constraint. Hand-rolled linear algebra — rejected for
+  losing statsmodels' robust-SE machinery.
+
+### D-023 — LHS transform: `log1p(RV)` with back-transform for reporting
+- **Date:** 2026-04-10
+- **Decision:** The ARDL dependent variable is `log1p(RealizedVar_t)` =
+  `log(1 + RV_t)`. The regressors are used on their natural scale (no
+  transform). Reported fit statistics (coefficients, SEs, t-stats, p-values,
+  AIC, BIC) are computed on the transformed scale; a helper
+  `ARDLFitResult.predict_rv()` back-transforms with `expm1` for users who
+  want point forecasts on the original RV scale.
+- **Rationale:** Realised variance is (a) strictly non-negative, (b)
+  right-skewed over several orders of magnitude (median ~1.7e-5, peaks
+  ~1e-4 at the open), and (c) has many small-but-positive values for which
+  a plain `log` would fire large negative outliers. `log1p` is the standard
+  remedy: it's smooth at zero, reduces skewness by about an order of
+  magnitude in our data, and is invertible via `expm1`. Coefficients are
+  then interpretable as elasticities of `log(1+RV)` w.r.t. each regressor.
+- **Alternatives considered:** Raw RV (heteroskedastic, heavy-tailed
+  residuals); `log(RV)` (undefined for zero-RV intervals); `sqrt(RV)`
+  (reduces skew less effectively).
+
+### D-022 — Leading-NaN handling: drop before fit; raise on interior NaN
+- **Date:** 2026-04-10
+- **Decision:** Before constructing the design matrix, `fit_ardl` trims any
+  **leading** block of NaN rows from the aligned feature frame (arising
+  from dev-mode grid-start-before-first-observation gaps; see the NaN audit
+  note in Phase 2). **Interior** NaN values — i.e. any NaN surrounded by
+  non-NaN rows on both sides — are a hard error and raise `ValueError`.
+  The trimming is logged at `INFO` with the number of rows dropped and the
+  new effective window.
+- **Rationale:** Leading NaN blocks are a known artefact of the dev-mode
+  sliding-now anchor (stock weekend gap, Polymarket market-listing date)
+  and disappear under the production `announcement` anchor. Dropping them
+  is equivalent to starting the fit at the first fully-observed row.
+  Interior NaNs, in contrast, indicate a real data-quality bug and must
+  not be silently ffill'd by the model layer — that is the feature layer's
+  job (D-015, D-017) and should already have happened.
+- **Alternatives considered:** Raise on any NaN (blocks dev mode);
+  ffill everything (masks real bugs); drop any NaN row (breaks the
+  contiguous-time assumption that the lag construction depends on).
+
+### D-021 — Robust standard errors: HAC Newey-West default, HC3 and nonrobust exposed via config
+- **Date:** 2026-04-10
+- **Decision:** `fit_ardl` computes standard errors with Newey-West HAC by
+  default (`cov_type="HAC"`), with the lag truncation parameter set to
+  `floor(4 * (n/100)^(2/9))` (the Newey-West 1994 rule of thumb) capped at
+  `n // 4`. The `model.se_type` config key exposes three choices:
+  `"hac"` (default), `"hc3"` (White heteroskedasticity-robust), and
+  `"nonrobust"` (classical OLS SEs). The chosen SE type is recorded on
+  `ARDLFitResult.se_type` and printed in the summary.
+- **Rationale:** ARDL residuals on volatility data are typically both
+  heteroskedastic and mildly autocorrelated at high frequency, so HAC is
+  the conservative default. HC3 is retained because it performs better in
+  small samples when autocorrelation is negligible (the Breusch-Godfrey
+  diagnostic indicates when to prefer it). `nonrobust` is only useful for
+  debugging against synthetic-DGP tests where the residuals are iid by
+  construction.
+- **Alternatives considered:** HC3 default — rejected because 168 hourly
+  observations over a 7-day window usually *do* show residual
+  autocorrelation. Parameter-free choice — rejected as it hides a
+  consequential diagnostic from users.
+
+### D-020 — Phase 3 lag ceilings: `(p=5, q=3, r=3, s=3)` with grid search
+- **Date:** 2026-04-10
+- **Decision:** Phase 3 tightens the OD-007 defaults from
+  `(p=10, q=5, r=5)` to `(p=5, q=3, r=3, s=3)`, where `s` is the new
+  ExpectedValue group introduced in D-019. Lag selection runs an
+  **exhaustive grid search** over `p ∈ [0,5] × q ∈ [0,3] × r ∈ [0,3] ×
+  s ∈ [0,3]` (a 6·4·4·4 = 384-cell grid), minimising the information
+  criterion named in `cfg.model.lag_selection_criterion` (default
+  `"bic"` for this sample size). A sequential (fast) search path is
+  retained behind a `sequential: true` flag for future walk-forward use
+  where exhaustive search on every training window would be too slow.
+- **Rationale:** At 168 hourly observations, the OD-007 ceilings would
+  burn ≥ 20 coefficients in the largest spec — far too many degrees of
+  freedom for the sample. Tightening to 5/3/3/3 caps the largest spec at
+  ~15 coefficients, leaves ~150 effective observations after the lag
+  warm-up, and keeps BIC meaningful. BIC (not AIC) is the right
+  criterion for a short sample because AIC is known to under-penalise
+  model size relative to BIC below ~200 observations.
+- **Alternatives considered:** Keep `(10, 5, 5, 5)` — rejected as
+  overparameterised. Use a sequential search exclusively — rejected
+  because the exhaustive grid is cheap enough (< 1 second) at this size
+  to prefer the exact answer.
+
+---
+
 ## Phase 2 Decisions
 
 ### D-019 — ExpectedValue as a fourth ARDL regressor group

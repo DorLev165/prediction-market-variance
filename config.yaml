@@ -133,16 +133,37 @@ features:
 
 # ── ARDL model ────────────────────────────────────────────────────────────────
 model:
-  # Maximum lag orders — confirm before Phase 3 (OD-007).
+  # Maximum lag orders. Tightened from OD-007 defaults (10/5/5) to match the
+  # 168-hourly-observation dev-mode sample size. See DECISIONS.md D-020.
+  # s = lags of ExpectedValue is new in D-019.
   max_lags:
-    realized_var: 10    # p: lags of RealizedVar
-    news_var: 5         # q: lags of NewsVar
-    entropy: 5          # r: lags of Entropy
+    realized_var: 5     # p: lags of RealizedVar   (was 10)
+    news_var:     3     # q: lags of NewsVar       (was 5)
+    entropy:      3     # r: lags of Entropy       (was 5)
+    expected_value: 3   # s: lags of ExpectedValue (D-019)
 
-  # Information criterion for lag selection. "aic" | "bic" | "both".
-  lag_selection_criterion: "aic"
+  # Lag search strategy.
+  #   "exhaustive" : grid over (p,q,r,s) ∈ [0..max] — default for in-sample fits.
+  #   "sequential" : forward search (cheaper; reserved for future walk-forward).
+  lag_search: "exhaustive"
 
-  # Significance level for t-test pruning of individual lag coefficients.
+  # Information criterion for lag selection. "aic" | "bic".
+  # BIC is the right choice at n ≈ 168 (see D-020).
+  lag_selection_criterion: "bic"
+
+  # Robust standard-error type (see D-021).
+  #   "hac"       : Newey-West HAC — default for autocorrelated residuals.
+  #   "hc3"       : White HC3 — use when BG test shows no serial correlation.
+  #   "nonrobust" : classical OLS SEs — only for synthetic-DGP unit tests.
+  se_type: "hac"
+
+  # LHS transform applied to RealizedVar before fitting (see D-023).
+  #   "log1p" : log(1 + RV) — default, handles zero-RV intervals.
+  #   "none"  : raw RV — only for debugging.
+  lhs_transform: "log1p"
+
+  # Significance level for t-test pruning of individual lag coefficients
+  # (applied after lag selection; set to null to disable pruning).
   t_test_alpha: 0.05
 
   # Random seed for any stochastic steps (e.g. bootstrap).

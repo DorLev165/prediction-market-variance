@@ -120,20 +120,20 @@ my-project/
 - **⛔ STOP — verify data quality and schema before proceeding.**
 
 ### Phase 2 — Feature engineering
-- [ ] Implement `src/utils/time_grid.py` — define the shared non-overlapping interval grid.
-- [ ] Implement `src/features/realised_var.py` — realised variance per interval (dt = 1 s in prod; 60 s in dev).
-- [ ] Implement `src/features/news_var.py` — bin-corrected news variance (or Bernoulli for binary markets).
-- [ ] Implement `src/features/entropy.py` — Shannon entropy from Polymarket probabilities.
-- [ ] Implement `src/features/expected_value.py` — EV_t = Σ p_i x_i (or p_yes for binary markets).
-- [ ] Implement `src/utils/validation.py` — input/output checks.
-- [ ] Write unit tests; verify non-overlapping property with edge-case tests.
+- [x] Implement `src/utils/time_grid.py` — define the shared non-overlapping interval grid.
+- [x] Implement `src/features/realised_var.py` — realised variance per interval (dt = 1 s in prod; 60 s in dev).
+- [x] Implement `src/features/news_var.py` — bin-corrected news variance (or Bernoulli for binary markets).
+- [x] Implement `src/features/entropy.py` — Shannon entropy from Polymarket probabilities.
+- [x] Implement `src/features/expected_value.py` — EV_t = Σ p_i x_i (or p_yes for binary markets).
+- [x] Implement `src/utils/validation.py` — input/output checks.
+- [x] Write unit tests; verify non-overlapping property with edge-case tests.
 - **⛔ STOP — review feature outputs, sanity-check against toy examples.**
 
 ### Phase 3 — ARDL model
-- [ ] Implement `src/model/lag_select.py` — AIC/BIC lag selection.
-- [ ] Implement `src/model/ardl.py` — ARDL estimation, summary statistics, diagnostics.
-- [ ] Write tests with synthetic data where the true DGP is known.
-- **⛔ STOP — review model specification and diagnostics.**
+- [x] Implement `src/model/lag_select.py` — AIC/BIC lag selection over (p,q,r,s) grid (D-020).
+- [x] Implement `src/model/ardl.py` — OLS-on-design-matrix estimation (D-024), HAC/HC3 SEs (D-021), log1p LHS transform (D-023), leading-NaN trim (D-022).
+- [x] Write tests with synthetic data where the true DGP is known (38 ardl + 21 lag_select tests).
+- **⛔ STOP — review model specification and diagnostics (in-sample only; walk-forward deferred to a future phase per D-025).**
 
 ### Phase 4 — End-to-end pipeline & results
 - [ ] Wire all stages into a single entry point (`main.py` or CLI).
