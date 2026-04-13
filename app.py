@@ -36,7 +36,10 @@ import streamlit as st
 from src.backtest import BacktestResult
 from src.experiment import ExperimentConfig, run_experiment
 from src.markets import Market, get as get_market, list_markets
+from src.model.reverse.fit import ReverseFitResult
+from src.model.reverse.lag_select import ReverseLagSelectionResult
 from src.pipeline import PipelineResult
+from src.reverse_experiment import ReverseExperimentConfig, run_reverse_experiment
 from src.utils.config import load_config
 
 # Make sure logs from src.* show up in the terminal Streamlit was launched from.
@@ -77,6 +80,18 @@ st.caption(
 
 st.sidebar.header("Experiment configuration")
 
+model_direction = st.sidebar.radio(
+    "Model direction",
+    options=["forward", "reverse"],
+    index=0,
+    help=(
+        "**Forward:** predict stock RV from Polymarket features.  \n"
+        "**Reverse:** predict Polymarket probability movements from "
+        "stock returns and volatility."
+    ),
+)
+is_reverse = model_direction == "reverse"
+
 markets: list[Market] = list_markets()
 market_id = st.sidebar.selectbox(
     "Market",
@@ -115,13 +130,41 @@ window_days = st.sidebar.slider(
 )
 criterion = st.sidebar.selectbox("Lag selection criterion", options=CRITERION_OPTIONS)
 
-with st.sidebar.expander("Advanced — lag bounds & estimator"):
-    p_max = st.slider("p — RealizedVar lags", 0, 8, 5)
-    q_max = st.slider("q — NewsVar lags", 0, 5, 3)
-    r_max = st.slider("r — Entropy lags", 0, 5, 3)
-    s_max = st.slider("s — ExpectedValue lags", 0, 5, 3)
-    se_type = st.selectbox("SE type", ["hac", "hc3", "nonrobust"], index=0)
-    lhs_transform = st.selectbox("LHS transform", ["log1p", "none"], index=0)
+if is_reverse:
+    with st.sidebar.expander("Reverse model settings", expanded=True):
+        lhs_variable = st.selectbox(
+            "LHS variable",
+            options=["delta_ev", "delta_entropy", "ev_level"],
+            index=0,
+            help=(
+                "**delta_ev:** first-difference of EV (directional belief shift).  \n"
+                "**delta_entropy:** first-difference of entropy (uncertainty resolution).  \n"
+                "**ev_level:** EV in levels (no differencing; I(0) robustness check)."
+            ),
+        )
+        dt_model_s = st.selectbox(
+            "Interval (seconds)",
+            options=[60, 120, 180, 300, 600],
+            index=2,
+            help="Reverse model interval. Larger = less zero-inflation but coarser.",
+        )
+
+    with st.sidebar.expander("Advanced — reverse lag bounds & estimator"):
+        rev_p_max = st.slider("p — delta_LHS lags (AR)", 0, 15, 10, key="rev_p")
+        rev_q_max = st.slider("q — RealizedVar lags", 0, 15, 10, key="rev_q")
+        rev_r_max = st.slider("r — log_return lags", 0, 15, 10, key="rev_r")
+        rev_s_max = st.slider("s — abs_return lags", 0, 15, 10, key="rev_s")
+        se_type = st.selectbox(
+            "SE type", ["hac", "hc3", "nonrobust"], index=0, key="rev_se",
+        )
+else:
+    with st.sidebar.expander("Advanced — lag bounds & estimator"):
+        p_max = st.slider("p — RealizedVar lags", 0, 8, 5)
+        q_max = st.slider("q — NewsVar lags", 0, 5, 3)
+        r_max = st.slider("r — Entropy lags", 0, 5, 3)
+        s_max = st.slider("s — ExpectedValue lags", 0, 5, 3)
+        se_type = st.selectbox("SE type", ["hac", "hc3", "nonrobust"], index=0)
+        lhs_transform = st.selectbox("LHS transform", ["log1p", "none"], index=0)
 
 with st.sidebar.expander("🧪 Backtest", expanded=True):
     backtest_enabled = st.checkbox(
@@ -294,6 +337,74 @@ def render_ticker_panel_from_result(
         _render_backtest_panel(backtest, run_dir)
 
 
+def _render_reverse_metrics(
+    *,
+    spec: tuple[int, int, int, int],
+    n_obs: int,
+    k: int,
+    r_squared: float,
+    adj_r_squared: float,
+    dw: float,
+    lhs_variable: str,
+    wald_f: float,
+    wald_p: float,
+) -> None:
+    cols = st.columns(6)
+    cols[0].metric("R²", f"{r_squared:.4f}")
+    cols[1].metric("adj R²", f"{adj_r_squared:.4f}")
+    cols[2].metric("n", n_obs)
+    cols[3].metric("k", k)
+    cols[4].metric("DW", f"{dw:.2f}")
+    cols[5].metric(
+        "Wald F (stock)",
+        f"{wald_f:.3f}",
+        delta=f"p={wald_p:.4g}",
+        delta_color="normal" if wald_p < 0.05 else "inverse",
+    )
+    st.caption(
+        f"Reverse ARDL(p={spec[0]}, q={spec[1]}, r={spec[2]}, s={spec[3]})  •  "
+        f"LHS: {lhs_variable}  •  "
+        f"Wald joint F-test on stock regressors: F={wald_f:.3f}, p={wald_p:.4g}"
+    )
+
+
+def render_reverse_ticker_panel(
+    fit: ReverseFitResult,
+    lag_result: ReverseLagSelectionResult,
+    wald: dict,
+    backtest: BacktestResult | None = None,
+) -> None:
+    spec = fit.spec
+    diag = fit.diagnostics
+    _render_reverse_metrics(
+        spec=spec.as_tuple(),
+        n_obs=diag.n_obs,
+        k=diag.n_params,
+        r_squared=fit.r_squared,
+        adj_r_squared=fit.adj_r_squared,
+        dw=diag.durbin_watson,
+        lhs_variable=fit.lhs_variable,
+        wald_f=wald["F_stat"],
+        wald_p=wald["F_pvalue"],
+    )
+
+    # Coefficient table
+    st.markdown("**Coefficients**")
+    st.dataframe(fit.summary_frame(), use_container_width=True)
+
+    # Lag selection candidates
+    with st.expander("Lag selection candidates"):
+        st.caption(
+            f"{len(lag_result.candidates)} candidates scored "
+            f"({lag_result.search_mode}, criterion={lag_result.criterion})"
+        )
+        st.dataframe(lag_result.candidates, use_container_width=True)
+
+    if backtest is not None:
+        st.divider()
+        _render_backtest_panel(backtest, run_dir=None)
+
+
 _SPEC_LINE_PREFIX = "Selected spec"
 
 
@@ -391,6 +502,40 @@ def _summary_row(
     return row
 
 
+def _reverse_summary_row(
+    ticker: str,
+    fit: ReverseFitResult,
+    wald: dict,
+    backtest: BacktestResult | None,
+) -> dict:
+    spec = fit.spec
+    diag = fit.diagnostics
+    row = {
+        "ticker": ticker,
+        "status": "OK",
+        "direction": "reverse",
+        "LHS": fit.lhs_variable,
+        "spec": f"({spec.p},{spec.q},{spec.r},{spec.s})",
+        "n_obs": diag.n_obs,
+        "k": diag.n_params,
+        "R²": round(fit.r_squared, 4),
+        "adj R²": round(fit.adj_r_squared, 4),
+        "AIC": round(fit.aic, 2),
+        "BIC": round(fit.bic, 2),
+        "DW": round(diag.durbin_watson, 3),
+        "Wald F": round(wald["F_stat"], 3),
+        "Wald p": round(wald["F_pvalue"], 4),
+    }
+    if backtest is not None:
+        row.update({
+            "R² (oos)": round(backtest.r2_oos, 4),
+            "R² vs naive": round(backtest.r2_vs_naive, 4),
+            "dir. acc.": round(backtest.direction_accuracy, 3),
+            "RMSE (test)": round(backtest.rmse_test, 6),
+        })
+    return row
+
+
 if run_clicked:
     if not selected_tickers:
         st.error("Pick at least one ticker.")
@@ -399,9 +544,7 @@ if run_clicked:
     base_cfg = load_config(Path("config.yaml"))
 
     summary_rows: list[dict] = []
-    results_by_ticker: dict[
-        str, tuple[PipelineResult, Path | None, BacktestResult | None]
-    ] = {}
+    results_by_ticker: dict[str, tuple] = {}
 
     progress = st.progress(0.0, text="Starting…")
     log_box = st.empty()
@@ -411,29 +554,61 @@ if run_clicked:
             i / len(selected_tickers),
             text=f"Running {ticker}  ({i + 1}/{len(selected_tickers)})…",
         )
-        log_box.info(f"⏳ Fetching data and fitting ARDL for **{ticker}**…")
+        direction_label = "reverse" if is_reverse else "forward"
+        log_box.info(
+            f"⏳ Running {direction_label} ARDL for **{ticker}**…"
+        )
         try:
-            exp_cfg = ExperimentConfig(
-                market_id=market_id,
-                ticker=ticker,
-                window_days=int(window_days),
-                criterion=criterion,
-                p_max=int(p_max),
-                q_max=int(q_max),
-                r_max=int(r_max),
-                s_max=int(s_max),
-                se_type=se_type,
-                lhs_transform=lhs_transform,
-                backtest=bool(backtest_enabled),
-                backtest_train_frac=float(backtest_train_frac),
-            )
-            result, run_dir, backtest_result = run_experiment(
-                exp_cfg, base_cfg=base_cfg,
-            )
-            results_by_ticker[ticker] = (result, run_dir, backtest_result)
-            summary_rows.append(
-                _summary_row(ticker, result, run_dir, backtest_result)
-            )
+            if is_reverse:
+                exp_cfg = ReverseExperimentConfig(
+                    market_id=market_id,
+                    ticker=ticker,
+                    window_days=int(window_days),
+                    lhs_variable=lhs_variable,
+                    dt_model_s=int(dt_model_s),
+                    criterion=criterion,
+                    p_max=int(rev_p_max),
+                    q_max=int(rev_q_max),
+                    r_max=int(rev_r_max),
+                    s_max=int(rev_s_max),
+                    se_type=se_type,
+                    backtest=bool(backtest_enabled),
+                    backtest_train_frac=float(backtest_train_frac),
+                    write_report_files=False,
+                )
+                fit, lag_result, wald, backtest_result = run_reverse_experiment(
+                    exp_cfg, base_cfg=base_cfg,
+                )
+                results_by_ticker[ticker] = (
+                    "reverse", fit, lag_result, wald, backtest_result,
+                )
+                summary_rows.append(
+                    _reverse_summary_row(ticker, fit, wald, backtest_result)
+                )
+            else:
+                exp_cfg = ExperimentConfig(
+                    market_id=market_id,
+                    ticker=ticker,
+                    window_days=int(window_days),
+                    criterion=criterion,
+                    p_max=int(p_max),
+                    q_max=int(q_max),
+                    r_max=int(r_max),
+                    s_max=int(s_max),
+                    se_type=se_type,
+                    lhs_transform=lhs_transform,
+                    backtest=bool(backtest_enabled),
+                    backtest_train_frac=float(backtest_train_frac),
+                )
+                result, run_dir, backtest_result = run_experiment(
+                    exp_cfg, base_cfg=base_cfg,
+                )
+                results_by_ticker[ticker] = (
+                    "forward", result, run_dir, backtest_result,
+                )
+                summary_rows.append(
+                    _summary_row(ticker, result, run_dir, backtest_result)
+                )
         except Exception as exc:  # noqa: BLE001
             tb = traceback.format_exc()
             summary_rows.append({"ticker": ticker, "status": f"FAILED: {exc}"})
@@ -448,6 +623,7 @@ if run_clicked:
         "market_id": market_id,
         "window_days": int(window_days),
         "criterion": criterion,
+        "direction": model_direction,
     }
 
 
@@ -456,8 +632,10 @@ if run_clicked:
 
 last_run = st.session_state.get("last_run")
 if last_run is not None:
+    direction_tag = last_run.get("direction", "forward")
     st.subheader(
-        f"Cross-ticker summary — {get_market(last_run['market_id']).name} "
+        f"Cross-ticker summary ({direction_tag}) — "
+        f"{get_market(last_run['market_id']).name} "
         f"(last {last_run['window_days']} d, criterion={last_run['criterion']})"
     )
     summary_df = pd.DataFrame(last_run["summary_rows"])
@@ -469,10 +647,17 @@ if last_run is not None:
         tabs = st.tabs(list(results_by_ticker.keys()))
         for tab, ticker in zip(tabs, results_by_ticker.keys()):
             with tab:
-                result, run_dir, backtest_result = results_by_ticker[ticker]
-                render_ticker_panel_from_result(
-                    result, run_dir, backtest=backtest_result,
-                )
+                entry = results_by_ticker[ticker]
+                if entry[0] == "reverse":
+                    _, fit, lag_result, wald, backtest_result = entry
+                    render_reverse_ticker_panel(
+                        fit, lag_result, wald, backtest=backtest_result,
+                    )
+                else:
+                    _, result, run_dir, backtest_result = entry
+                    render_ticker_panel_from_result(
+                        result, run_dir, backtest=backtest_result,
+                    )
 
 
 # ── Browse past runs section ────────────────────────────────────────────────

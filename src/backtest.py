@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -122,24 +123,35 @@ def _r2_vs_mean(actual: pd.Series, pred: pd.Series) -> float:
 
 def run_backtest(
     features: pd.DataFrame,
-    spec: ARDLSpec,
+    spec: Any,
     *,
     train_frac: float = 0.8,
     lhs_transform: str = "log1p",
+    design_matrix_fn: Callable | None = None,
 ) -> BacktestResult:
     """Fit on the first ``train_frac`` of usable rows, predict the rest.
 
-    The split happens *after* :func:`build_design_matrix` has done its
+    The split happens *after* the design-matrix builder has done its
     leading-NaN trim and lag warm-up drop, so train and test rows are
     both well-formed and contiguous in trading time.
 
     Args:
-        features: Same shape as the input to :func:`fit_ardl`.
-        spec: The lag specification to evaluate.
+        features: Feature frame compatible with the chosen design-matrix
+            builder.
+        spec: The lag specification to evaluate. Must expose
+            ``.n_coefficients`` and ``.as_tuple()`` (both
+            :class:`ARDLSpec` and :class:`ReverseARDLSpec` do).
         train_frac: Fraction of usable rows in the training slice.
             Clamped so that train has at least ``spec.n_coefficients + 1``
             rows and test has at least 3.
-        lhs_transform: Same as :func:`fit_ardl`.
+        lhs_transform: Forwarded to the default design-matrix builder
+            (forward model). Ignored when ``design_matrix_fn`` is given.
+        design_matrix_fn: Optional callable
+            ``(features, spec) -> (y, X, n_dropped)``. When ``None``
+            (default), uses the forward model's
+            :func:`build_design_matrix` with ``lhs_transform``. The
+            reverse model passes a partial of
+            :func:`build_reverse_design_matrix`.
 
     Returns:
         A :class:`BacktestResult` with the fitted train coefficients,
@@ -152,7 +164,10 @@ def run_backtest(
     if not (0.05 <= train_frac <= 0.95):
         raise ValueError(f"train_frac must be in [0.05, 0.95], got {train_frac}")
 
-    y, X, _ = build_design_matrix(features, spec, lhs_transform=lhs_transform)
+    if design_matrix_fn is not None:
+        y, X, _ = design_matrix_fn(features, spec)
+    else:
+        y, X, _ = build_design_matrix(features, spec, lhs_transform=lhs_transform)
     n = len(y)
 
     n_min_train = spec.n_coefficients + 1

@@ -453,6 +453,8 @@ def build_features(
     market: Market,
     ticker: str,
     window_days: int,
+    *,
+    bars: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Assemble the four-column ARDL feature frame for one ticker × market.
 
@@ -462,6 +464,16 @@ def build_features(
     Stock path: 1-sec IBKR bars → boundary-dropped 1-min RealizedVar.
     Polymarket path: snapshot-at-t via asof-backward merge with a
     configurable staleness cap (``features.polymarket_staleness_cap_s``).
+
+    Args:
+        cfg: Resolved config dict.
+        market: Market metadata.
+        ticker: Stock ticker.
+        window_days: Observation window width in calendar days.
+        bars: Optional pre-fetched stock bars. When provided, the
+            internal ``fetch_stock_bars`` call is skipped, avoiding a
+            duplicate IBKR fetch when the reverse experiment needs
+            both the forward features and the raw bars.
     """
     bin_labels = market.bin_labels
     bin_edges = np.array(market.bin_edges, dtype=float)
@@ -471,11 +483,12 @@ def build_features(
     window_start = window_end - pd.Timedelta(days=window_days)
 
     # ── Stock side: 1-sec bars → 1-min RV ─────────────────────────────────
-    bars = fetch_stock_bars(
-        cfg,
-        window_start.to_pydatetime(),
-        window_end.to_pydatetime(),
-    )
+    if bars is None:
+        bars = fetch_stock_bars(
+            cfg,
+            window_start.to_pydatetime(),
+            window_end.to_pydatetime(),
+        )
     if bars is None or bars.empty:
         raise RuntimeError(
             f"stock provider returned no bars for {ticker} in "

@@ -362,52 +362,64 @@ def _hqic(log_likelihood: float, n: int, k: int) -> float:
     return float(-2.0 * log_likelihood + 2.0 * k * loglog)
 
 
-def fit_ardl(
-    features: pd.DataFrame,
-    spec: ARDLSpec,
+# ── Shared OLS core (used by both forward and reverse models) ────────────
+
+
+@dataclass
+class _OLSCoreResult:
+    """Internal result from :func:`_fit_ols_core`.
+
+    Carries everything a model-specific wrapper needs to build its own
+    result container, without being tied to any particular spec type.
+    """
+
+    statsmodels_result: RegressionResultsWrapper
+    coefficients: pd.Series
+    std_errors: pd.Series
+    t_values: pd.Series
+    p_values: pd.Series
+    r_squared: float
+    adj_r_squared: float
+    aic: float
+    bic: float
+    hqic: float
+    log_likelihood: float
+    residuals: pd.Series
+    fitted: pd.Series
+    diagnostics: DiagnosticBundle
+    se_type: SEType
+    hac_maxlags: int | None
+
+
+def _fit_ols_core(
+    y: pd.Series,
+    X: pd.DataFrame,
     *,
     se_type: SEType = "hac",
-    lhs_transform: LHSTransform = "log1p",
     hac_maxlags: int | None = None,
     compute_diagnostics: bool = True,
-) -> ARDLFitResult:
-    """Fit an ARDL(p,q,r,s) model with OLS on a built design matrix.
+) -> _OLSCoreResult:
+    """Fit OLS with robust SEs, compute diagnostics and HQIC.
 
-    Pure function (D-025): no hidden state, safe to call on arbitrary row
-    slices of ``features`` for future walk-forward backtesting.
+    This is the shared estimation core used by both the forward ARDL
+    (:func:`fit_ardl`) and the reverse ARDL
+    (:func:`src.model.reverse.fit.fit_reverse_ardl`). It is intentionally
+    model-agnostic: it takes ``(y, X)`` rather than a feature frame + spec.
 
     Args:
-        features: Aligned feature frame with columns ``realized_var``,
-            ``news_var``, ``entropy``, ``expected_value``. Leading NaN
-            rows are trimmed automatically (D-022).
-        spec: The :class:`ARDLSpec` fixing the lag orders.
-        se_type: Robust SE type — ``"hac"`` (default, Newey-West),
-            ``"hc3"``, or ``"nonrobust"`` (synthetic-DGP unit tests).
-        lhs_transform: LHS transform — ``"log1p"`` (default, D-023) or
-            ``"none"``.
-        hac_maxlags: Override for the Newey-West lag truncation. If ``None``
-            and ``se_type="hac"``, uses :func:`_newey_west_maxlags`.
-        compute_diagnostics: If ``False``, skip Breusch-Godfrey /
-            Breusch-Pagan / Durbin-Watson computation and set the
-            :class:`DiagnosticBundle` fields to ``NaN``. Used by
-            :mod:`src.model.lag_select` to keep the inner loop fast.
+        y: LHS series (already transformed if applicable).
+        X: Design matrix (must include a constant column).
+        se_type: Robust SE type — ``"hac"``, ``"hc3"``, or ``"nonrobust"``.
+        hac_maxlags: Override for Newey-West lag truncation.
+        compute_diagnostics: If False, skip DW/BG/BP tests.
 
     Returns:
-        An :class:`ARDLFitResult` with coefficients, diagnostics, and the
-        raw :class:`statsmodels` result object for advanced inspection.
-
-    Raises:
-        ValueError: On unknown ``se_type``, malformed ``features``, or an
-            effective sample too small for ``spec``.
+        An :class:`_OLSCoreResult` with all estimation outputs.
     """
     if se_type not in _VALID_SE_TYPES:
         raise ValueError(
             f"se_type must be one of {sorted(_VALID_SE_TYPES)}, got {se_type!r}"
         )
-
-    y, X, n_leading_dropped = build_design_matrix(
-        features, spec, lhs_transform=lhs_transform
-    )
 
     model = sm.OLS(y, X, hasconst=True)
 
@@ -453,23 +465,8 @@ def fit_ardl(
         k=int(X.shape[1]),
     )
 
-    logger.info(
-        "ARDL fit: spec=%s n=%d k=%d R2=%.4f adjR2=%.4f "
-        "AIC=%.2f BIC=%.2f HQIC=%.2f se=%s%s",
-        spec.as_tuple(),
-        int(result.nobs),
-        int(X.shape[1]),
-        float(result.rsquared),
-        float(result.rsquared_adj),
-        float(result.aic),
-        float(result.bic),
-        hqic_value,
-        se_type,
-        f" hac_maxlags={used_hac_maxlags}" if se_type == "hac" else "",
-    )
-
-    return ARDLFitResult(
-        spec=spec,
+    return _OLSCoreResult(
+        statsmodels_result=result,
         coefficients=coefs,
         std_errors=ses,
         t_values=ts,
@@ -482,14 +479,101 @@ def fit_ardl(
         log_likelihood=float(result.llf),
         residuals=residuals,
         fitted=fitted,
+        diagnostics=diagnostics,
+        se_type=se_type,
+        hac_maxlags=used_hac_maxlags,
+    )
+
+
+# ── Forward ARDL estimation ─────────────────────────────────────────────
+
+
+def fit_ardl(
+    features: pd.DataFrame,
+    spec: ARDLSpec,
+    *,
+    se_type: SEType = "hac",
+    lhs_transform: LHSTransform = "log1p",
+    hac_maxlags: int | None = None,
+    compute_diagnostics: bool = True,
+) -> ARDLFitResult:
+    """Fit an ARDL(p,q,r,s) model with OLS on a built design matrix.
+
+    Pure function (D-025): no hidden state, safe to call on arbitrary row
+    slices of ``features`` for future walk-forward backtesting.
+
+    Args:
+        features: Aligned feature frame with columns ``realized_var``,
+            ``news_var``, ``entropy``, ``expected_value``. Leading NaN
+            rows are trimmed automatically (D-022).
+        spec: The :class:`ARDLSpec` fixing the lag orders.
+        se_type: Robust SE type — ``"hac"`` (default, Newey-West),
+            ``"hc3"``, or ``"nonrobust"`` (synthetic-DGP unit tests).
+        lhs_transform: LHS transform — ``"log1p"`` (default, D-023) or
+            ``"none"``.
+        hac_maxlags: Override for the Newey-West lag truncation. If ``None``
+            and ``se_type="hac"``, uses :func:`_newey_west_maxlags`.
+        compute_diagnostics: If ``False``, skip Breusch-Godfrey /
+            Breusch-Pagan / Durbin-Watson computation and set the
+            :class:`DiagnosticBundle` fields to ``NaN``. Used by
+            :mod:`src.model.lag_select` to keep the inner loop fast.
+
+    Returns:
+        An :class:`ARDLFitResult` with coefficients, diagnostics, and the
+        raw :class:`statsmodels` result object for advanced inspection.
+
+    Raises:
+        ValueError: On unknown ``se_type``, malformed ``features``, or an
+            effective sample too small for ``spec``.
+    """
+    y, X, n_leading_dropped = build_design_matrix(
+        features, spec, lhs_transform=lhs_transform
+    )
+
+    core = _fit_ols_core(
+        y, X,
+        se_type=se_type,
+        hac_maxlags=hac_maxlags,
+        compute_diagnostics=compute_diagnostics,
+    )
+
+    logger.info(
+        "ARDL fit: spec=%s n=%d k=%d R2=%.4f adjR2=%.4f "
+        "AIC=%.2f BIC=%.2f HQIC=%.2f se=%s%s",
+        spec.as_tuple(),
+        int(core.statsmodels_result.nobs),
+        int(X.shape[1]),
+        core.r_squared,
+        core.adj_r_squared,
+        core.aic,
+        core.bic,
+        core.hqic,
+        se_type,
+        f" hac_maxlags={core.hac_maxlags}" if se_type == "hac" else "",
+    )
+
+    return ARDLFitResult(
+        spec=spec,
+        coefficients=core.coefficients,
+        std_errors=core.std_errors,
+        t_values=core.t_values,
+        p_values=core.p_values,
+        r_squared=core.r_squared,
+        adj_r_squared=core.adj_r_squared,
+        aic=core.aic,
+        bic=core.bic,
+        hqic=core.hqic,
+        log_likelihood=core.log_likelihood,
+        residuals=core.residuals,
+        fitted=core.fitted,
         y=y,
         design=X,
         se_type=se_type,
         lhs_transform=lhs_transform,
-        hac_maxlags=used_hac_maxlags,
+        hac_maxlags=core.hac_maxlags,
         n_leading_dropped=n_leading_dropped,
-        diagnostics=diagnostics,
-        statsmodels_result=result,
+        diagnostics=core.diagnostics,
+        statsmodels_result=core.statsmodels_result,
     )
 
 

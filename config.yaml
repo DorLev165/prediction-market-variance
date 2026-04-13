@@ -208,6 +208,38 @@ model:
   # Random seed for any stochastic steps (e.g. bootstrap).
   random_seed: 42
 
+# ── Reverse ARDL model ────────────────────────────────────────────────────────
+# The reverse model predicts Polymarket probability movements (ΔEV, ΔEntropy,
+# or EV in levels) from stock-side regressors (realized variance, signed and
+# absolute returns). This tests whether information flows from the stock market
+# to the prediction market (the opposite direction of the forward model).
+#
+# Default interval is 3 minutes (180 s) rather than the forward model's 1 min,
+# to reduce zero-inflation in the first-differenced LHS.
+reverse_model:
+  # LHS variable: "delta_ev" | "delta_entropy" | "ev_level"
+  lhs_variable: "delta_ev"
+
+  # Reverse model interval in seconds. 180 = 3-minute buckets.
+  # Larger intervals reduce zero-inflation but lose temporal resolution.
+  dt_model_s: 180
+
+  # Maximum lag orders for the 4-D grid search.
+  max_lags:
+    delta_lhs:    10  # AR lags of the LHS (1..p)
+    realized_var: 10  # distributed lags of RV (0..q)
+    log_return:   10  # distributed lags of signed return (0..r)
+    abs_return:   10  # distributed lags of absolute return (0..s)
+
+  # Lag search strategy: "exhaustive" | "sequential"
+  lag_search: "exhaustive"
+
+  # Information criterion: "aic" | "bic" | "hqic" | "adj_r2"
+  lag_selection_criterion: "bic"
+
+  # Standard error type: "hac" | "hc3" | "nonrobust"
+  se_type: "hac"
+
 # ── Output ────────────────────────────────────────────────────────────────────
 # Phase 4 writes results to outputs/<event_id>/<timestamp>/ so multiple runs
 # against different events never collide. See DECISIONS.md entry D-028.
