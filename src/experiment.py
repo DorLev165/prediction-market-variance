@@ -285,7 +285,17 @@ def fetch_bin_probs_wide(
                     )
                 )
             else:
-                series_per_bin.append(df.set_index("timestamp")[b.label])
+                s = df.set_index("timestamp")[b.label]
+                # Deduplicate timestamps (Polymarket can return dupes);
+                # keep last observation at each timestamp.
+                if s.index.duplicated().any():
+                    n_dup = int(s.index.duplicated().sum())
+                    logger.debug(
+                        "Polymarket bin %s: dropping %d duplicate timestamps",
+                        b.label, n_dup,
+                    )
+                    s = s[~s.index.duplicated(keep="last")]
+                series_per_bin.append(s)
             logger.info("Polymarket bin %-9s: %4d points", b.label, len(df))
 
     wide = pd.concat(series_per_bin, axis=1).sort_index()
