@@ -316,6 +316,12 @@ class TestFitARDL:
         assert res.residuals.shape == res.fitted.shape
         assert res.y.index.equals(res.residuals.index)
         assert list(res.design.columns)[0] == "const"
+        # All three information criteria are populated and finite.
+        assert isinstance(res.aic, float) and np.isfinite(res.aic)
+        assert isinstance(res.bic, float) and np.isfinite(res.bic)
+        assert isinstance(res.hqic, float) and np.isfinite(res.hqic)
+        # For any reasonable n > e^e ≈ 15, AIC < HQIC < BIC on the same fit.
+        assert res.aic < res.hqic < res.bic
 
     def test_summary_frame_columns(self, synth_features):
         res = fit_ardl(synth_features, ARDLSpec(p=1, q=0, r=0, s=0), se_type="nonrobust")

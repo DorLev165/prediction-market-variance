@@ -9,6 +9,7 @@ requests>=2.31,<3           # fallback / simpler REST calls
 pyyaml>=6.0,<7              # config.yaml loading
 python-dotenv>=1.0,<2       # .env loading for API keys
 matplotlib>=3.8,<4          # plots in outputs/
+seaborn>=0.13,<1            # styled plots on top of matplotlib (Phase 4 reports)
 ib_insync>=0.9.86,<1        # IBKR TWS / IB Gateway API client (prod: 1-sec bars)
 yfinance>=0.2,<1            # DEV MODE stock provider (1-minute bars, last 7 days)
 

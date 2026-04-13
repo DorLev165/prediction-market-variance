@@ -47,9 +47,11 @@ from src.model.ardl import (
 
 logger = logging.getLogger(__name__)
 
-Criterion = Literal["aic", "bic"]
+Criterion = Literal["aic", "bic", "hqic", "adj_r2"]
 
-_VALID_CRITERIA: frozenset[str] = frozenset({"aic", "bic"})
+# AIC / BIC / HQIC are minimised; adj_r2 is *maximised*. The selection
+# code negates adj_r2 internally so the same `idxmin` path works for all.
+_VALID_CRITERIA: frozenset[str] = frozenset({"aic", "bic", "hqic", "adj_r2"})
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,7 @@ class LagSelectionResult:
     spec: ARDLSpec
     criterion: Criterion
     criterion_value: float
-    candidates: pd.DataFrame  # columns: p, q, r, s, n, k, aic, bic, converged
+    candidates: pd.DataFrame  # columns: p, q, r, s, n, k, aic, bic, hqic, converged
     bounds: LagBounds
     search_mode: Literal["exhaustive", "sequential"]
 
@@ -157,6 +159,10 @@ def select_lags(
         r=int(best_row["r"]),
         s=int(best_row["s"]),
     )
+    # adj_r2 is stored negated; report the natural value in the log.
+    reported_value = float(best_row[criterion])
+    if criterion == "adj_r2":
+        reported_value = -reported_value
     logger.info(
         "Lag selection (%s, %s): best=%s %s=%.4f over %d candidates "
         "(%d converged)",
@@ -164,7 +170,7 @@ def select_lags(
         criterion,
         best_spec.as_tuple(),
         criterion,
-        float(best_row[criterion]),
+        reported_value,
         len(candidates),
         int(survived.shape[0]),
     )
@@ -172,7 +178,7 @@ def select_lags(
     return LagSelectionResult(
         spec=best_spec,
         criterion=criterion,
-        criterion_value=float(best_row[criterion]),
+        criterion_value=reported_value,
         candidates=candidates.reset_index(drop=True),
         bounds=bounds,
         search_mode=search,
@@ -258,6 +264,10 @@ def _score_single(
         "k": int(result.diagnostics.n_params),
         "aic": float(result.aic),
         "bic": float(result.bic),
+        "hqic": float(result.hqic),
+        # Stored as the *negative* of adj R² so the same `idxmin` path
+        # used by AIC/BIC/HQIC also picks the highest adj R² spec.
+        "adj_r2": float(-result.adj_r_squared),
         "converged": True,
     }
 
@@ -283,7 +293,8 @@ def _score_grid(
                 {
                     "p": p, "q": q, "r": r, "s": s,
                     "n": np.nan, "k": np.nan,
-                    "aic": np.nan, "bic": np.nan,
+                    "aic": np.nan, "bic": np.nan, "hqic": np.nan,
+                    "adj_r2": np.nan,
                     "converged": False,
                 }
             )
@@ -323,7 +334,7 @@ def _score_sequential(
                     {
                         **trial,
                         "n": np.nan, "k": np.nan,
-                        "aic": np.nan, "bic": np.nan,
+                        "aic": np.nan, "bic": np.nan, "hqic": np.nan,
                         "converged": False,
                     }
                 )

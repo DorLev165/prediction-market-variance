@@ -6,6 +6,119 @@ the rationale, and alternatives considered.
 
 ---
 
+## Phase 4 Decisions
+
+### D-028 — Output layout: `outputs/<event_id>/<timestamp>/` with CSV + LaTeX + plots by default
+- **Date:** 2026-04-10
+- **Decision:** Every pipeline run writes to
+  `outputs/<event_id>/<run_timestamp>/`, where `event_id` is the
+  `active_event_id` from `config.yaml` and `run_timestamp` is a
+  UTC-aware `YYYY-MM-DDTHHMMSSZ` string. The default
+  `cfg.output.format` is `"both"` — CSV + LaTeX tables — not the
+  previously-parked `"tables_only"` from OD-008. Plots (matplotlib +
+  seaborn) are written to `.../plots/` and can be disabled with
+  `cfg.output.save_plots=false` or `--no-plots`. Four tables are
+  written on every run: `features`, `coefficients` (with significance
+  stars), `diagnostics`, and `lag_candidates`. A human-readable
+  `summary.txt` and a statsmodels `summary.tex` are also written.
+  - **Rationale:**
+    1. The `<event_id>/<timestamp>/` layout guarantees runs against
+       different stocks — or repeated runs against the same stock —
+       never collide. It also makes a post-hoc leaderboard trivial:
+       walking `outputs/` gives one row per run with the event id
+       already in the path.
+    2. LaTeX output is essentially free via `pandas.DataFrame.to_latex`
+       and `statsmodels.Summary.as_latex()`, and the user explicitly
+       asked for it from day 1 ("okay, but why not latex, im
+       confused"). Defaulting to `"both"` means the publication-ready
+       deliverable is always produced alongside the CSVs used for
+       inspection.
+    3. Significance stars on the coefficients table match the
+       convention every finance/econometrics reader expects, removing
+       one step of manual annotation before the LaTeX goes into a
+       paper.
+  - **Alternatives considered:**
+    - `tables_only` default: rejected — user wants LaTeX from day 1.
+    - Single flat `outputs/latest/` directory: rejected — clobbers
+      previous runs, defeats the multi-event swap workflow.
+    - UUID run ids: rejected — timestamps are sortable and
+      human-readable; UUIDs are not.
+
+### D-027 — Config shape: per-event fields inline in `event_ticker_map`; active event selected by `active_event_id`
+- **Date:** 2026-04-10
+- **Decision:** The Polymarket condition id, Yes/No token ids,
+  `eps_threshold`, `ticker`, `announcement_time`, `market_type`, and
+  `description` now live inside each `event_ticker_map` entry rather
+  than at the top level of `cfg.polymarket` and `cfg.stock`. A new
+  top-level `active_event_id: "<event_id>"` points at the currently
+  active entry. The resolver in `src/utils/config.py`
+  (`load_config` → `resolve_active_event`) reads the active entry and
+  merges its polymarket-relevant fields into `cfg["polymarket"]`, its
+  `ticker` into `cfg["stock"]`, and exposes the full event entry under
+  a new `cfg["active_event"]` key. Existing downstream modules
+  (`src/data/polymarket.py`, `src/data/stock.py`, `TimeGrid.from_config`,
+  the feature modules) continue to read `cfg["polymarket"]["token_id_yes"]`
+  / `cfg["stock"]["ticker"]` / etc. without any code changes.
+  - **Rationale:**
+    1. The user's explicit requirement: "is phase four gonna allow us
+       to easily change the stock and market we run on? ... if not, we
+       should implement at the end an easy way to change the desired
+       stock."
+    2. Moving per-event fields out of `cfg.polymarket` and into the
+       per-event entry eliminates the "which token goes with which
+       ticker" coupling bug that would otherwise bite the first time
+       someone swapped `market_condition_id` without updating
+       `token_id_yes`/`token_id_no`.
+    3. Keeping the resolved layout unchanged downstream means the
+       swap mechanism is a strict superset of the pre-Phase-4 config
+       — no existing data / feature / model code had to be touched,
+       and the Phase 1–3 test suites still pass unmodified.
+    4. The resolver validates every entry up front (required fields,
+       duplicate ids, unknown active id, conflicting overrides) so
+       typos surface at load time rather than during a data fetch.
+  - **Alternatives considered:**
+    - Keep a second top-level `stock.ticker` override and let the
+      resolver diff the two: rejected — creates two sources of truth
+      and invites drift.
+    - One YAML file per event: rejected — loses the single-source-of-
+      truth property; makes cross-event settings harder to version.
+    - CLI flag only (no config field): rejected — CLI can still
+      override via `--event`, but the default active event has to
+      live in the config so `python -m src.main` with no flags has a
+      well-defined meaning.
+
+### D-026 — HQIC as a third lag-selection criterion
+- **Date:** 2026-04-10
+- **Decision:** `src/model/lag_select.select_lags` accepts
+  `criterion="hqic"` alongside `"aic"` and `"bic"`. Because
+  `statsmodels.OLSResults` does not expose an `hqic` attribute, HQIC
+  is computed manually in `src/model/ardl._hqic` as
+  `-2·ln L + 2·k·ln(ln(n))`, populated on every `ARDLFitResult`, and
+  added as a column on the `LagSelectionResult.candidates` table so
+  the user can post-hoc compare criteria without re-fitting.
+  - **Rationale:**
+    1. BIC is the right default at n≈168 (D-020), but HQIC's
+       `2·ln(ln(n))` penalty sits between AIC's `2` and BIC's
+       `ln(n)`, and is the criterion Hannan & Quinn (1979) proved to
+       be strongly consistent under weaker moment conditions than
+       BIC. Having it available as a comparison criterion is
+       essentially free once the log-likelihood is already computed.
+    2. For the AR(1)+NV synthetic DGP, all three criteria recover
+       `p=1` (verified in `test_hqic_criterion_runs`), so HQIC is a
+       drop-in sanity check on the BIC choice.
+    3. `OLS.aic` and `OLS.bic` use the same
+       `−2·ln L + penalty·k` family, so computing `hqic` manually
+       keeps all three on identical footing.
+  - **Alternatives considered:**
+    - Use `statsmodels.tsa.ardl.ARDL` (which does expose `hqic`):
+      rejected by D-024.
+    - Compute HQIC only when `criterion="hqic"` is requested:
+      rejected — populating it on every fit costs a single
+      `math.log(math.log(n))` call and makes the candidate table
+      consistently three-column-wide.
+
+---
+
 ## Phase 3 Decisions
 
 ### D-025 — Walk-forward backtesting is a confirmed future requirement; Phase 3 API must accommodate it
@@ -452,6 +565,8 @@ the rationale, and alternatives considered.
 | OD-004 | "Time 0" anchor | 24 hours before the scheduled announcement | 2026-04-09 |
 | OD-005 | Open-ended bin handling | Smart cap: `(a_i + max(P95_forecast, a_i)) / 2`; fallback multiplier if no forecast | 2026-04-09 |
 | OD-006 | Resolution architecture | Two-tier: `dt_stock_s=1` for IBKR ingestion; `dt_model_s=60` for ARDL and all features | 2026-04-09 |
+| OD-007 | ARDL max lag ceilings (p, q, r, s) | Tightened to `(p=5, q=3, r=3, s=3)` for the n≈168 dev-mode sample; see D-020 | 2026-04-10 |
+| OD-008 | Output format | `"both"` (CSV + LaTeX) is the default; see D-028 | 2026-04-10 |
 
 ---
 
@@ -459,6 +574,4 @@ the rationale, and alternatives considered.
 
 | ID | Question | Notes | Resolve before |
 |----|---------|-------|---------------|
-| OD-007 | ARDL max lag ceilings (p, q, r) | Defaults: p=10, q=5, r=5. Should they differ? | Phase 3 |
-| OD-008 | Output format | `tables_only` / `latex` / `both` | Phase 4 |
 | OD-009 | Analyst forecast source for smart cap | **PARKED** by D-010 — only needed if a future event in `event_ticker_map` is a scalar/multi-bin market. Not required for any binary market. | (parked) |

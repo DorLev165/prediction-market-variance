@@ -2,49 +2,75 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Single source of truth for all runtime parameters.
 # Secrets (API keys) must live in .env — never here.
-# Edit placeholder values before running any pipeline stage.
 # ─────────────────────────────────────────────────────────────────────────────
 #
-# ⚠ DEV MODE ACTIVE ⚠
-# Resolutions are coarsened for initial integration and real-data testing.
-# Stock provider is yfinance (free, no key). Polymarket uses 1h/1w intervals.
+# PRODUCTION MODE — IBKR 1-second bars, 1-minute model intervals.
+# Each RV interval aggregates 60 non-overlapping 1-sec squared log-returns
+# (N_per_interval = 60, comfortably above the CLAUDE.md hard guardrail of 10).
 #
-# REVERT BEFORE PRODUCTION:
-#   stock.provider         : "yfinance" → "ibkr"
-#   stock.bar_resolution_s : 60 → 1
-#   timeline.dt_stock_s    : 60 → 1
-#   timeline.dt_model_s    : 3600 → 60
-#   timeline.window_duration_s : 604800 → 86400
-# See DECISIONS.md entry D-013.
+# Gateway must be running and logged in on host/port configured below before
+# any pipeline stage runs. See scripts/smoke_ibkr.py for a connectivity test.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# ── Polymarket CLOB API ───────────────────────────────────────────────────────
+# ── Event selection (resolved: D-027) ─────────────────────────────────────────
+# The pipeline runs against exactly one event at a time. To swap stocks /
+# markets, change `active_event_id` to any `event_id` listed in
+# `event_ticker_map` below. The resolver in src/utils/config.py will merge the
+# selected entry's fields into the `polymarket` and `stock` blocks before
+# downstream modules read them, so no code changes are needed to run a
+# different ticker.
+active_event_id: "nflx_q1_2026"
+
+# ── Event-to-ticker mapping (fixed list — resolved: OD-003, D-027) ───────────
+# Each entry is a self-contained description of one earnings-window event:
+#   - event_id               : short stable slug (used by active_event_id and
+#                              as the output subdirectory name)
+#   - ticker                 : underlying equity symbol
+#   - description            : human-readable summary
+#   - announcement_time      : UTC earnings-release timestamp (ISO 8601)
+#   - market_type            : "binary" | "scalar"  (drives NewsVar logic)
+#   - market_condition_id    : Polymarket condition ID
+#   - token_id_yes / token_id_no : CLOB token IDs for the Yes/No outcomes
+#   - eps_threshold          : EPS split point for binary markets (ignored
+#                              when market_type != "binary")
+event_ticker_map:
+  - event_id: "nflx_q1_2026"
+    ticker: "NFLX"
+    description: "Netflix Inc Q1 2026 GAAP EPS vs $0.76 threshold"
+    # Market closes 2026-04-16T21:00:00Z (5:00 PM ET, Netflix's typical
+    # post-market earnings release time).
+    announcement_time: "2026-04-16T21:00:00Z"
+    market_type: "binary"
+    market_condition_id: "0xd7457afe5329090292c32bc5bde74b9b005426aadc09fc530da5b696b2655bba"
+    token_id_yes: "15445285597155431597628498727327846987703564880945948286747484451534376798739"
+    token_id_no:  "12272036121582194715341913439454337056762194669714238181088520347664086235722"
+    eps_threshold: 0.76
+
+  # ── Placeholder: second event slot ──────────────────────────────────────
+  # Example of how to register a second stock/market. Fill in the four
+  # Polymarket fields with real values from the CLOB market page to run
+  # against this event (and flip `active_event_id` above).
+  # - event_id: "aapl_q2_2026"
+  #   ticker: "AAPL"
+  #   description: "Apple Inc Q2 2026 GAAP EPS vs $X.XX threshold"
+  #   announcement_time: "2026-07-30T20:30:00Z"
+  #   market_type: "binary"
+  #   market_condition_id: "0x..."
+  #   token_id_yes: "..."
+  #   token_id_no:  "..."
+  #   eps_threshold: 0.00
+
+# ── Polymarket CLOB API (event-independent connection params) ────────────────
+# Per-event token IDs and condition IDs live in `event_ticker_map` above; this
+# block only holds the endpoint + transport settings. The resolver will inject
+# `market_condition_id`, `token_id_yes`, `token_id_no`, `eps_threshold` from
+# the active event entry at load time.
 polymarket:
   # Source: CLOB API at clob.polymarket.com (resolved: OD-001)
   base_url: "https://clob.polymarket.com"
 
   # Supplementary Gamma API for market metadata and historical snapshots.
   gamma_url: "https://gamma-api.polymarket.com"
-
-  # Condition ID for the active event (NFLX Q1 2026 earnings, ends 2026-04-16T21:00Z).
-  market_condition_id: "0xd7457afe5329090292c32bc5bde74b9b005426aadc09fc530da5b696b2655bba"
-
-  # ── Binary market token IDs ──────────────────────────────────────────────
-  # This is a binary (Yes/No) market — two outcome tokens only.
-  # YES: NFLX GAAP EPS > $0.76 for Q1 2026
-  # NO:  NFLX GAAP EPS ≤ $0.76 for Q1 2026
-  token_id_yes: "15445285597155431597628498727327846987703564880945948286747484451534376798739"
-  token_id_no:  "12272036121582194715341913439454337056762194669714238181088520347664086235722"
-
-  # EPS threshold that defines the Yes/No split (from market title).
-  eps_threshold: 0.76
-
-  # NOTE — Binary market treatment for NewsVar (see DECISIONS.md D-007):
-  # Because this is a binary market, the standard multi-bin NewsVar formula
-  # is applied with two semi-infinite bins:
-  #   No  bin : [eps_floor, eps_threshold)   — capped at eps_threshold
-  #   Yes bin : [eps_threshold, eps_cap)     — capped via smart_cap formula
-  # eps_floor and eps_cap are derived from analyst forecasts (OD-009).
 
   # Maximum number of retries on transient HTTP errors.
   max_retries: 3
@@ -59,58 +85,70 @@ polymarket:
   # Authentication is only needed for order placement (not used in this project).
   requires_auth: false
 
-# ── Event-to-ticker mapping (fixed list — resolved: OD-003) ──────────────────
-event_ticker_map:
-  - market_condition_id: "0xd7457afe5329090292c32bc5bde74b9b005426aadc09fc530da5b696b2655bba"
-    ticker: "NFLX"
-    description: "Netflix Inc Q1 2026 GAAP EPS vs $0.76 threshold"
-    # Market closes 2026-04-16T21:00:00Z (5:00 PM ET, Netflix's typical
-    # post-market earnings release time).
-    announcement_time: "2026-04-16T21:00:00Z"
-    market_type: "binary"       # "binary" | "scalar" — determines NewsVar bin logic
-    eps_threshold: 0.76         # EPS split point (Yes: above, No: at or below)
-
-# ── Stock data (resolved: OD-002 — IBKR for production; yfinance for dev) ────
+# ── Stock data ───────────────────────────────────────────────────────────────
+# The active event's `ticker` is injected here by the resolver.
 stock:
-  # ⚠ DEV MODE: "yfinance" (free, no key, 1-min bars).
-  # PRODUCTION: "ibkr" (via ib_insync, 1-sec bars from TWS / IB Gateway).
-  provider: "yfinance"
+  # Provider: "ibkr" (production, via ib_insync, 1-sec bars from IB Gateway)
+  # or "yfinance" (fallback, 1-min bars, last 7 days only).
+  provider: "ibkr"
 
-  # Active ticker — must match event_ticker_map for the current run.
-  ticker: "NFLX"
+  # Stock bar resolution in seconds. IBKR: 1 (1-sec bars). yfinance: 60.
+  bar_resolution_s: 1
 
-  # ⚠ DEV MODE: bars fetched at 60-second (1-minute) resolution.
-  # PRODUCTION: 1 (1-second bars from IBKR).
-  bar_resolution_s: 60
-
-  # IBKR connection parameters — retained for the production flip.
+  # IBKR connection + pacing parameters.
   ibkr:
     host: "127.0.0.1"
-    port: 7497        # 7497 = paper trading, 7496 = live trading
-    client_id: 1      # Increment if running multiple simultaneous connections
+    port: 4001              # 4001 = Live Gateway, 4002 = Paper Gateway,
+                            # 7496 = Live TWS, 7497 = Paper TWS
+    client_id: 42           # arbitrary; IBKR allows one connection per clientId
+
+    # Sleep between chunked historical-data requests. IBKR's hard ceiling is
+    # ~60 requests per rolling 10-minute window (error 162, pacing violation).
+    # 10.5 s → ≤ 57 requests/10-min with margin. Reduce at your own risk.
+    pacing_sleep_s: 10.5
+
+    # Retry parameters for transient chunk failures.
+    max_retries: 3
+    retry_backoff_s: 5.0
+
+    # Seconds to wait for IBKR Gateway to accept the initial socket connection.
+    connect_timeout_s: 10.0
 
 # ── Timeline configuration ────────────────────────────────────────────────────
 timeline:
   # "Time 0": 24 hours before announcement_time (resolved: OD-004).
-  # PRODUCTION window: [announcement_time − 86400s, announcement_time].
+  # Window in wallclock seconds. 7 days = 604800. (RTH-only filtering applied
+  # downstream, so the effective observation count is 5 trading days × 390
+  # minutes ≈ 1,950 one-minute intervals for a 7-day window.)
   time_0_anchor: "24h_before_announcement"
-
-  # ⚠ DEV MODE: 7-day window (604800 s = 168 one-hour intervals).
-  # PRODUCTION: 86400 s (24 h = 1440 one-minute intervals).
   window_duration_s: 604800
 
   # ── Two-tier resolution ───────────────────────────────────────────────────
-  # dt_stock_s : stock bar resolution.
-  # dt_model_s : ARDL model + feature series resolution.
+  # dt_stock_s : stock bar resolution (the grain RV is computed from).
+  # dt_model_s : ARDL model + feature-series resolution (the grain RV is
+  #              reported at, and the cadence of Polymarket snapshots).
   # Each model interval aggregates (dt_model_s / dt_stock_s) stock bars.
+  # CLAUDE.md hard guardrail: ratio must be ≥ 10, else pipeline raises.
   #
-  # ⚠ DEV MODE:  dt_stock_s=60  (1 min), dt_model_s=3600 (1 h) → 60 bars/interval
-  # PRODUCTION:  dt_stock_s=1   (1 s),   dt_model_s=60   (1 min) → 60 bars/interval
-  dt_stock_s: 60
-  dt_model_s: 3600
+  # PRODUCTION: dt_stock_s=1 (1 s), dt_model_s=60 (1 min) → 60 bars/interval ✓
+  dt_stock_s: 1
+  dt_model_s: 60
+
+  # Override the CLAUDE.md hard guardrail (dt_model_s / dt_stock_s ≥ 10).
+  # Leave false in production. Set true only for debugging degenerate cases;
+  # outputs will be loudly stamped "⚠ DEGENERATE RV".
+  allow_degenerate_rv: false
 
 # ── Feature engineering ───────────────────────────────────────────────────────
 features:
+  # Polymarket snapshot staleness cap (seconds). At each 1-minute grid tick
+  # `t`, we take the most recent Polymarket tick at or before `t` (merge_asof
+  # backward). If the most recent tick is older than this cap, the row's
+  # Polymarket features (NewsVar, Entropy, ExpectedValue) are set to NaN and
+  # dropped by the ARDL design-matrix builder. Prevents long flat runs during
+  # low-liquidity periods from contaminating the regression.
+  polymarket_staleness_cap_s: 120   # 2 min — for minute-level CLOB fidelity (fidelity=1)
+
   news_var:
     # Variance method per market type (resolved: D-010 supersedes D-007).
     # "bernoulli"    : NewsVar_t = p·(1-p) — for binary Yes/No markets.
@@ -147,8 +185,9 @@ model:
   #   "sequential" : forward search (cheaper; reserved for future walk-forward).
   lag_search: "exhaustive"
 
-  # Information criterion for lag selection. "aic" | "bic".
-  # BIC is the right choice at n ≈ 168 (see D-020).
+  # Information criterion for lag selection. "aic" | "bic" | "hqic".
+  # BIC is the right choice at n ≈ 168 (see D-020). HQIC is a middle
+  # ground with penalty 2k·log(log(n)), available for comparison runs.
   lag_selection_criterion: "bic"
 
   # Robust standard-error type (see D-021).
@@ -170,11 +209,15 @@ model:
   random_seed: 42
 
 # ── Output ────────────────────────────────────────────────────────────────────
+# Phase 4 writes results to outputs/<event_id>/<timestamp>/ so multiple runs
+# against different events never collide. See DECISIONS.md entry D-028.
 output:
   root_dir: "outputs"
 
-  # Output format — resolve before Phase 4 (OD-008). "tables_only" | "latex" | "both"
-  format: "tables_only"
+  # Output format (resolved: D-028). "csv" | "latex" | "both".
+  # "both" is the default — LaTeX tables are cheap (via pandas.to_latex and
+  # statsmodels' summary.as_latex()) and are the publication-ready deliverable.
+  format: "both"
 
   save_plots: true
 

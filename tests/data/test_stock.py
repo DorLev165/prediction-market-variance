@@ -48,14 +48,35 @@ def test_fetch_stock_bars_raises_on_empty_frame(minimal_config):
             fetch_stock_bars(minimal_config, start, end)
 
 
-def test_fetch_stock_bars_raises_on_ibkr_provider(minimal_config):
-    """The IBKR path is deferred and must raise NotImplementedError."""
+def test_fetch_stock_bars_delegates_to_ibkr_provider(minimal_config):
+    """The IBKR branch must dispatch to :mod:`src.data.stock_ibkr`."""
     minimal_config["stock"]["provider"] = "ibkr"
+    minimal_config["stock"]["bar_resolution_s"] = 1
     start = datetime(2026, 4, 9, 13, 0, tzinfo=timezone.utc)
     end = datetime(2026, 4, 9, 13, 5, tzinfo=timezone.utc)
 
-    with pytest.raises(NotImplementedError, match="IBKR"):
-        fetch_stock_bars(minimal_config, start, end)
+    fake_frame = pd.DataFrame({
+        "timestamp": pd.date_range(
+            "2026-04-09 13:00:00", periods=5, freq="1s", tz="UTC",
+        ),
+        "open":   [50.00, 50.01, 50.02, 50.03, 50.04],
+        "high":   [50.05, 50.06, 50.07, 50.08, 50.09],
+        "low":    [49.95, 49.96, 49.97, 49.98, 49.99],
+        "close":  [50.02, 50.03, 50.04, 50.05, 50.06],
+        "volume": [100, 110, 120, 130, 140],
+    })
+
+    with patch(
+        "src.data.stock_ibkr.fetch_stock_bars_ibkr",
+        return_value=fake_frame,
+    ) as mock_fn:
+        df = fetch_stock_bars(minimal_config, start, end)
+
+    assert mock_fn.call_count == 1
+    assert list(df.columns) == [
+        "timestamp", "open", "high", "low", "close", "volume",
+    ]
+    assert len(df) == 5
 
 
 def test_fetch_stock_bars_raises_on_unknown_provider(minimal_config):

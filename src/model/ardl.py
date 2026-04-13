@@ -148,6 +148,7 @@ class ARDLFitResult:
     adj_r_squared: float
     aic: float
     bic: float
+    hqic: float
     log_likelihood: float
     residuals: pd.Series
     fitted: pd.Series
@@ -345,6 +346,22 @@ def _newey_west_maxlags(n: int) -> int:
     return max(0, min(rule, n // 4))
 
 
+def _hqic(log_likelihood: float, n: int, k: int) -> float:
+    """Hannan-Quinn information criterion.
+
+    HQIC = -2·ln L + 2·k·ln(ln(n)). ``statsmodels.OLSResults`` exposes
+    ``aic`` and ``bic`` but not ``hqic``, so we compute it here from the
+    log-likelihood. Requires ``n > e`` so that ``log(log(n)) > 0``; at
+    smaller samples the penalty collapses toward zero or goes negative,
+    so we clamp ``log(log(n))`` at 0.0 in that (unused) corner.
+    """
+    if n <= math.e:
+        loglog = 0.0
+    else:
+        loglog = math.log(math.log(n))
+    return float(-2.0 * log_likelihood + 2.0 * k * loglog)
+
+
 def fit_ardl(
     features: pd.DataFrame,
     spec: ARDLSpec,
@@ -430,8 +447,15 @@ def fit_ardl(
             n_params=int(X.shape[1]),
         )
 
+    hqic_value = _hqic(
+        log_likelihood=float(result.llf),
+        n=int(result.nobs),
+        k=int(X.shape[1]),
+    )
+
     logger.info(
-        "ARDL fit: spec=%s n=%d k=%d R2=%.4f adjR2=%.4f AIC=%.2f BIC=%.2f se=%s%s",
+        "ARDL fit: spec=%s n=%d k=%d R2=%.4f adjR2=%.4f "
+        "AIC=%.2f BIC=%.2f HQIC=%.2f se=%s%s",
         spec.as_tuple(),
         int(result.nobs),
         int(X.shape[1]),
@@ -439,6 +463,7 @@ def fit_ardl(
         float(result.rsquared_adj),
         float(result.aic),
         float(result.bic),
+        hqic_value,
         se_type,
         f" hac_maxlags={used_hac_maxlags}" if se_type == "hac" else "",
     )
@@ -453,6 +478,7 @@ def fit_ardl(
         adj_r_squared=float(result.rsquared_adj),
         aic=float(result.aic),
         bic=float(result.bic),
+        hqic=hqic_value,
         log_likelihood=float(result.llf),
         residuals=residuals,
         fitted=fitted,

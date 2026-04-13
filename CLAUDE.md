@@ -45,6 +45,43 @@ Build a Python application that:
 
 ---
 
+## ⚠️ HARD GUARDRAIL — Realized-Variance Sample Size
+
+> **DO NOT RUN THE PIPELINE WITH FEWER THAN 10 SUB-INTERVAL RETURN OBSERVATIONS PER MODEL INTERVAL.**
+
+**Why this rule exists.** Realized variance is defined as
+`RV_k = Σ_{j in k} r_j²` summed over `N = dt_model_s / dt_stock_s` sub-interval
+returns. It is unbiased for any `N ≥ 1`, **but its own sampling variance is
+`≈ 2σ⁴ / N`**. At `N = 1` the LHS series is just `r_k²` — an unbiased but
+catastrophically noisy point estimate. The ARDL then fits noise-on-noise and
+reports plausible-looking in-sample R² that vaporizes out-of-sample.
+
+**The historical incident.** The Q4 2025 GDP experiment was silently run with
+`dt_stock_s = 3600` (1-hour yfinance bars) and `dt_model_s = 3600`, giving
+`N = 1` per interval. In-sample adj R² looked respectable (0.06–0.38); the
+first real backtest returned `R²_oos = −284` on FDX. See `DECISIONS.md` entry
+for the post-mortem.
+
+**Enforcement — MANDATORY on every run.** The pipeline **must**:
+
+1. Compute `N_per_interval = dt_model_s / dt_stock_s` from the resolved
+   config at load time.
+2. If `N_per_interval < 10`, **raise a `ConfigurationError` at pipeline
+   entry** — not a warning, not a log line, a hard exception. The user must
+   either fix the config or pass an explicit `--i-know-this-is-degenerate`
+   override flag.
+3. If the flag is passed, `report.py` must stamp **⚠️ DEGENERATE RV (N=…)**
+   across the top of every generated table, plot title, and summary file so
+   no downstream reader can miss it.
+4. Tests must cover both the raise path and the override path.
+
+**If you (Claude) are about to run an experiment and `N_per_interval < 10`,
+STOP and surface this to the user in huge bold text before doing anything
+else.** Do not "just try it" — you already burned a day of our time doing
+exactly that.
+
+---
+
 ## Repository Structure (target)
 
 ```
@@ -136,9 +173,28 @@ my-project/
 - **⛔ STOP — review model specification and diagnostics (in-sample only; walk-forward deferred to a future phase per D-025).**
 
 ### Phase 4 — End-to-end pipeline & results
-- [ ] Wire all stages into a single entry point (`main.py` or CLI).
-- [ ] Run on real data; store outputs.
-- [ ] Produce summary tables and plots.
+- [x] Event-swap config shape: per-event fields moved into
+  `event_ticker_map`, top-level `active_event_id` selects the active
+  entry; resolver in `src/utils/config.py` (D-027).
+- [x] HQIC added as a third lag-selection criterion alongside AIC/BIC
+  (D-026, computed manually from the log-likelihood since `OLSResults`
+  has no `hqic` attribute).
+- [x] Implement `src/pipeline.py` — `run_pipeline(cfg, anchor=...,
+  now=..., features_override=...)` ties Phases 1–3 together into a
+  single `PipelineResult`.
+- [x] Implement `src/report.py` — writes `outputs/<event_id>/<timestamp>/`
+  with CSV + LaTeX tables (features, coefficients with significance
+  stars, diagnostics, lag_candidates), `summary.txt` + statsmodels
+  `summary.tex`, and matplotlib+seaborn plots (features, fit vs
+  actual, residuals). Default format is `"both"` (D-028).
+- [x] Implement `src/main.py` — CLI entry point with `--config`,
+  `--event`, `--format`, `--root-dir`, `--anchor`, `--no-plots`,
+  `--dry-run`, `--log-level`.
+- [x] Write tests: `tests/utils/test_config.py` (16 resolver tests),
+  `tests/test_pipeline.py` (9 end-to-end tests using the
+  `features_override` hook), `tests/test_main.py` (8 CLI tests).
+- [x] Run on real data; store outputs in `outputs/nflx_q1_2026/…`.
+- [x] Produce summary tables and plots.
 - **⛔ STOP — final review before any publication or sharing.**
 
 ---

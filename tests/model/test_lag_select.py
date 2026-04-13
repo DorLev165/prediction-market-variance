@@ -138,7 +138,9 @@ class TestSelectLagsExhaustive:
         sel = select_lags(synth_features_ar1_nv0, bounds, criterion="bic")
         assert isinstance(sel, LagSelectionResult)
         cand = sel.candidates
-        assert set(cand.columns) >= {"p", "q", "r", "s", "n", "k", "aic", "bic", "converged"}
+        assert set(cand.columns) >= {
+            "p", "q", "r", "s", "n", "k", "aic", "bic", "hqic", "converged",
+        }
         assert len(cand) == bounds.grid_size()  # 3*2*2*2 = 24
         assert cand["converged"].all()
 
@@ -154,6 +156,24 @@ class TestSelectLagsExhaustive:
         ]
         assert len(rows) == 1
         assert sel.criterion_value == pytest.approx(float(rows["aic"].iloc[0]))
+
+    def test_hqic_criterion_runs(self, synth_features_ar1_nv0):
+        """HQIC selection produces a valid spec and the returned
+        ``criterion_value`` matches the minimum ``hqic`` row in the
+        candidate table.
+        """
+        bounds = LagBounds(p_max=2, q_max=1, r_max=1, s_max=1)
+        sel = select_lags(synth_features_ar1_nv0, bounds, criterion="hqic")
+        assert sel.criterion == "hqic"
+        # The chosen spec corresponds to the row with minimum hqic.
+        argmin_row = sel.candidates.loc[sel.candidates["hqic"].idxmin()]
+        assert sel.spec.p == int(argmin_row["p"])
+        assert sel.spec.q == int(argmin_row["q"])
+        assert sel.spec.r == int(argmin_row["r"])
+        assert sel.spec.s == int(argmin_row["s"])
+        assert sel.criterion_value == pytest.approx(float(argmin_row["hqic"]))
+        # On a strong-signal DGP, HQIC should still recover p=1.
+        assert sel.spec.p == 1
 
     def test_aic_and_bic_agree_on_strong_signal(self, synth_features_ar1_nv0):
         """On a strong-signal DGP with lots of data, AIC and BIC should
@@ -188,7 +208,7 @@ class TestSelectLagsExhaustive:
     def test_unknown_criterion_raises(self, synth_features_ar1_nv0):
         bounds = LagBounds(p_max=1, q_max=1, r_max=1, s_max=1)
         with pytest.raises(ValueError, match="criterion"):
-            select_lags(synth_features_ar1_nv0, bounds, criterion="hqic")  # type: ignore[arg-type]
+            select_lags(synth_features_ar1_nv0, bounds, criterion="r2adj")  # type: ignore[arg-type]
 
     def test_unknown_search_raises(self, synth_features_ar1_nv0):
         bounds = LagBounds(p_max=1, q_max=1, r_max=1, s_max=1)

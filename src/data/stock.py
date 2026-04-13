@@ -6,12 +6,12 @@ Role
 Fetches stock price bars for a configured ticker over a user-specified time
 window. A provider dispatcher routes to the active data source:
 
-    * ``"yfinance"`` (DEV MODE — free, no API key, 1-minute bars, last 7 days)
-    * ``"ibkr"``     (PRODUCTION — 1-second bars via TWS / IB Gateway)
-
-In the current DEV MODE (see DECISIONS.md D-012) only the yfinance path is
-implemented. The IBKR path raises ``NotImplementedError`` so the interface
-stays stable while Phase 4 completes the production flip.
+    * ``"yfinance"`` — free, 1-minute bars, last ~7 days only; used for quick
+      dev-mode probes and offline tests.
+    * ``"ibkr"`` — production path via TWS / IB Gateway using ``ib_insync``;
+      serves 1-second bars for roughly the last 6 months with RTH filtering,
+      chunking, and pacing throttles. Implemented in
+      :mod:`src.data.stock_ibkr`.
 
 Returned DataFrame schema:
 
@@ -21,7 +21,7 @@ Returned DataFrame schema:
 ``src/features/realised_var.py`` to aggregate into realised variances over
 the shared TimeGrid's non-overlapping intervals.
 
-Implemented in: Phase 1
+Implemented in: Phase 1 (yfinance), Phase 4 (IBKR production flip)
 """
 
 from __future__ import annotations
@@ -50,8 +50,8 @@ def fetch_stock_bars(
     """Fetch stock bars for the configured ticker over ``[start, end]``.
 
     Dispatches to the provider specified in ``config["stock"]["provider"]``.
-    Currently only ``"yfinance"`` is implemented; ``"ibkr"`` raises
-    ``NotImplementedError``.
+    Supported providers: ``"yfinance"`` (legacy dev), ``"ibkr"`` (production,
+    delegates to :mod:`src.data.stock_ibkr`).
 
     Args:
         config: Parsed ``config.yaml`` dict. Must contain ``stock.provider``
@@ -66,10 +66,9 @@ def fetch_stock_bars(
 
     Raises:
         ValueError: If required config keys are missing, the time window is
-            invalid, the response is empty, or more than
-            :data:`_MAX_MISSING_FRACTION` of expected minutes are missing.
-        NotImplementedError: If the configured provider is ``"ibkr"`` (DEV
-            MODE defers this path until Phase 4).
+            invalid, the response is empty, more than
+            :data:`_MAX_MISSING_FRACTION` of expected minutes are missing,
+            or the configured provider is not recognised.
     """
     stock_cfg = config.get("stock")
     if not isinstance(stock_cfg, dict):
@@ -87,18 +86,19 @@ def fetch_stock_bars(
 
     if provider == "yfinance":
         df = _fetch_yfinance(ticker, start, end)
+        df = _handle_gaps(df, start, end)
     elif provider == "ibkr":
-        raise NotImplementedError(
-            "IBKR provider path is deferred to Phase 4 (DEV MODE uses yfinance). "
-            "See DECISIONS.md D-012."
-        )
+        from src.data.stock_ibkr import fetch_stock_bars_ibkr
+        df = fetch_stock_bars_ibkr(config, start, end)
+        # IBKR handles its own gap tolerance: RTH-only chunks will return
+        # every bar that actually traded. We do NOT pass through
+        # _handle_gaps, because that function assumes a uniform 1-minute
+        # grid and would panic on the IBKR frame's sub-minute resolution.
     else:
         raise ValueError(f"Unknown stock.provider: {provider!r}")
 
     if df.empty:
         raise ValueError(f"No bars returned for ticker={ticker!r} in [{start}, {end}]")
-
-    df = _handle_gaps(df, start, end)
 
     logger.info(
         "Fetched %d stock bars for %s (%s → %s) via %s",
