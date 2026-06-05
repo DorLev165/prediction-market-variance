@@ -42,16 +42,26 @@ outputs/
 # ── Data snapshots (large; use separate storage or DVC) ────────────────────────
 data/raw/
 data/interim/
+data/cache/
 *.parquet
 *.feather
 *.h5
 *.hdf5
+
+# Keep the event catalog (small CSV, checked in for reproducibility)
+!data/catalog/
+!data/catalog/events.csv
 
 # ── Notebook checkpoints ───────────────────────────────────────────────────────
 notebooks/.ipynb_checkpoints/
 
 # ── Claude Code local state ────────────────────────────────────────────────────
 .claude/
+CLAUDE.md
+DECISIONS.md
+PLAN_*.md
+*_PLAN.md
+*_STUDY.md
 
 # ── IDE / editor files ─────────────────────────────────────────────────────────
 .vscode/
